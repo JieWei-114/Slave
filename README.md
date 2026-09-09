@@ -20,17 +20,33 @@ Instead of hardcoding Ollama, inference goes through an `LLMProvider` interface 
 
 Memory embeddings go through a `VectorStore` abstraction (`backend/app/vector/`): the default is a naive cosine-similarity scan over MongoDB documents (simple, zero extra infrastructure), and `VECTOR_STORE=qdrant` switches to Qdrant for a real ANN index. Startup handles reindexing/backfill so you can switch stores on an existing database.
 
+The scan is bounded by a candidate cap, not by the number of results the caller wants: everything inside the cap is scored, then sorted, and only then trimmed to the requested count. Capping the query by the result count instead hands Mongo's insertion order to cosine similarity, which makes every memory past that count unreachable no matter how well it matches.
+
 ### Streaming
 
 Server-Sent Events end-to-end: FastAPI async generators emit `token`, `reasoning_token`, `metadata`, `done`, and `error` events, and the Angular side parses the stream with a hand-rolled fetch-based SSE parser (needed for POST bodies and stop-generation control). Reasoning tokens render separately from the answer.
+
+### Context planning
+
+One small LLM call decides, before any retrieval, which sources are worth
+reading for the current message: web queries, a history query, a memory query,
+which uploaded files are relevant, and whether the request needs vision. On any
+failure it falls back to a static plan.
+
+A question about the user is the one case where skipping memory is never right —
+the fact is either stored or it is not, and web search cannot supply it. Small
+local models answer `memory_query: null` for those anyway, so a self-reference
+pattern acts as a floor under the planner and forces the lookup. It only ever
+adds memory retrieval to a plan; it never removes anything the planner asked
+for.
 
 ### Hallucination-mitigation heuristics (experimental)
 
 An attempt to reduce fabricated answers from small local models. These are heuristics I'm exploring, not guarantees:
 
-- **Entity validation** — extract entities from the answer (spaCy if installed, regex fallback) and fuzzy-match them against source documents (substring, stem, acronym expansion). Many unverified entities cap the reported confidence.
-- **Source separation** — history and follow-up context are marked non-factual (confidence 0.0), so the model is prompted to draw facts only from files/memory/web.
-- **Reasoning veto** — if the model's internal reasoning contains phrases like "cannot confirm" or "no reliable source", the answer is refused or its confidence capped.
+- **Entity validation** — extract entities from the answer (spaCy if installed, regex fallback) and look for each one in the factual sources. Matching is anchored at word boundaries, tolerant of plurals in either direction, and accepts an acronym standing in for a spelled-out name; unanchored matching verified almost anything, which is the same as not checking. Entities are only compared against file, memory and web blocks — never against conversation history. With no factual sources there is nothing to verify, so the result is empty rather than "everything is unverified". Unverified entities cap the reported confidence.
+- **Source separation** — history and follow-up context are marked non-factual (confidence 0.0), so the model is prompted to draw facts only from files/memory/web. The context blocks carry that standing in their own headers rather than only in the system prompt: a small model reads the label next to the data, and an earlier reply that got a fact wrong is still sitting in the history block.
+- **Reasoning veto** — if the model's internal reasoning contains phrases like "cannot confirm" or "no reliable source", the turn is flagged and the signal is reported in the response metadata. It is diagnostic: nothing is refused and no confidence is capped on this signal alone. Refusal cannot work in a streamed answer anyway — the text has already reached the reader by the time the reasoning is assessed.
 
 The confidence numbers this produces are indicative, not rigorous — see limitations below.
 
@@ -52,9 +68,10 @@ Conversations can be split into topics: a topic break closes the current thread 
 
 ### Other things built along the way
 
-- Centralized configuration: all limits and confidence weights live in `backend/app/config/settings.py`, overridable via environment variables — no magic numbers scattered in code.
+- Centralized configuration: the limits and confidence weights live in `backend/app/config/settings.py`, overridable via environment variables. Every setting there is read; a handful of thresholds local to one module are still declared where they are used.
 - Per-session rules: JSON rules control search providers, follow-up mode, reasoning mode, custom system instructions, and retrieval limits.
-- Frontend state entirely on Angular signals (no RxJS state), CSS-variable design system, collapsible reasoning/validation panels, per-response metadata display.
+- Frontend state entirely on Angular signals (no RxJS state), collapsible reasoning/validation panels, per-response metadata display.
+- One neutral dark theme built on CSS custom properties: black, white and grey with no chromatic accent, so the filled white primary is the only emphasis and colour is reserved for status. Spacing, type, control height, radius and stacking are all scales rather than per-component values. Every text token clears WCAG AA against every ground the app paints on, and control borders carry 3:1 for non-text contrast.
 
 ## Technical Stack
 
@@ -464,7 +481,7 @@ npm run lint:fix
 
 ## Known limitations
 
-- No automated tests.
+- Effectively no automated tests: one Angular shell spec, nothing on the backend.
 - Single-user design: optional API key, no user accounts or multi-tenancy.
 - The confidence numbers are heuristic and indicative, not rigorous — the hallucination-mitigation pipeline reduces obvious fabrication but guarantees nothing.
 - Messages embedded in session docs limit very long conversations (16MB document cap).
