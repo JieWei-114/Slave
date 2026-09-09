@@ -10,7 +10,7 @@ import { CommonModule } from '@angular/common';
 })
 export class ErrorBannerComponent {
   @Input() message = '';
-  /** Show a ✕ button that emits (dismiss) */
+  /** Show a Dismiss button that emits (dismiss) */
   @Input() dismissible = false;
   @Output() dismiss = new EventEmitter<void>();
 }

@@ -1,53 +1,82 @@
 <div class="panel">
   <div class="panel-tabs">
+    <div class="panel-tablist" role="tablist" aria-label="Tools" (keydown)="onTabsKeydown($event)">
+      <button
+        *ngFor="let tab of tabs"
+        type="button"
+        class="panel-tab"
+        role="tab"
+        [id]="'panel-tab-' + tab.id"
+        [attr.aria-selected]="activeTab === tab.id"
+        [attr.aria-controls]="'panel-tabpanel-' + tab.id"
+        [tabindex]="activeTab === tab.id ? 0 : -1"
+        [class.active]="activeTab === tab.id"
+        (click)="selectTab(tab.id)"
+      >
+        {{ tab.label }}
+      </button>
+    </div>
+
     <button
-      class="panel-button-m"
-      [class.active]="activeTab === 'memory'"
-      (click)="selectTab('memory')"
-      title="Memory"
+      type="button"
+      class="panel-close"
+      (click)="onClose()"
+      aria-label="Close tools panel"
+      title="Close panel"
     >
-      Memory
+      Close
     </button>
-    <button
-      class="panel-button-f"
-      [class.active]="activeTab === 'files'"
-      (click)="selectTab('files')"
-      title="Files"
-    >
-      Files
-    </button>
-    <button
-      class="panel-button-w"
-      [class.active]="activeTab === 'web'"
-      (click)="selectTab('web')"
-      title="Web Search"
-    >
-      Web Search
-    </button>
-    <button
-      class="panel-button-r"
-      [class.active]="activeTab === 'rules'"
-      (click)="selectTab('rules')"
-      title="Rules"
-    >
-      Rules
-    </button>
-    <button class="panel-close" (click)="onClose()" title="Close panel">✕</button>
   </div>
 
   <div class="panel-content">
-    <div class="panel-tab-content" *ngIf="activeTab === 'memory'">
+    <div
+      class="panel-tab-content"
+      *ngIf="activeTab === 'memory'"
+      role="tabpanel"
+      id="panel-tabpanel-memory"
+      aria-labelledby="panel-tab-memory"
+      tabindex="0"
+    >
       <app-memory-panel [sessionId]="sessionId" (close)="onClose()" />
     </div>
-    <div class="panel-tab-content" *ngIf="activeTab === 'files'">
+    <div
+      class="panel-tab-content"
+      *ngIf="activeTab === 'files'"
+      role="tabpanel"
+      id="panel-tabpanel-files"
+      aria-labelledby="panel-tab-files"
+      tabindex="0"
+    >
       <app-files-panel [sessionId]="sessionId" />
     </div>
-    <div class="panel-tab-content" *ngIf="activeTab === 'web'">
+    <div
+      class="panel-tab-content"
+      *ngIf="activeTab === 'web'"
+      role="tabpanel"
+      id="panel-tabpanel-web"
+      aria-labelledby="panel-tab-web"
+      tabindex="0"
+    >
       <app-web-search (close)="onClose()" />
     </div>
-    <div class="panel-tab-content" *ngIf="activeTab === 'rules'">
+    <div
+      class="panel-tab-content"
+      *ngIf="activeTab === 'rules'"
+      role="tabpanel"
+      id="panel-tabpanel-rules"
+      aria-labelledby="panel-tab-rules"
+      tabindex="0"
+    >
       <app-rules-panel (close)="onClose()" />
     </div>
   </div>
-  <div class="panel-resize-handle"></div>
+
+  <div
+    class="panel-resize-handle"
+    role="separator"
+    aria-orientation="vertical"
+    aria-label="Resize tools panel"
+    tabindex="0"
+    (keydown)="onResizeKeydown($event)"
+  ></div>
 </div>

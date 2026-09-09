@@ -118,18 +118,6 @@ export class WebStore {
     this.sessionWebStates.set({ ...states });
   }
 
-  clearResults(): void {
-    const sessionId = this.currentSessionId();
-    if (!sessionId) return;
-
-    const states = this.sessionWebStates();
-    const state = states[sessionId] ?? { ...initialState };
-    state.results = [];
-
-    states[sessionId] = { ...state };
-    this.sessionWebStates.set({ ...states });
-    this.saveToLocalStorage();
-  }
 
   private saveToLocalStorage(): void {
     if (!this.isBrowser) return;

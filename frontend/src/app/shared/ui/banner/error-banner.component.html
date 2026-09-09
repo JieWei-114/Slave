@@ -1,12 +1,13 @@
-<div class="error" *ngIf="message">
+<div class="error" *ngIf="message" role="alert">
   <span class="error-text">{{ message }}</span>
   <button
     *ngIf="dismissible"
+    type="button"
     class="error-dismiss"
     (click)="dismiss.emit()"
     title="Dismiss"
     aria-label="Dismiss error"
   >
-    ✕
+    Dismiss
   </button>
 </div>

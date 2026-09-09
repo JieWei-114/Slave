@@ -6,23 +6,66 @@
 >
   <!-- View Mode -->
   <div class="content" *ngIf="!isEditing">
-    <!-- Reasoning Section -->
-    <div class="reasoning-section" *ngIf="isAssistant && message.meta as meta">
+    <!--
+      Trust summary. It sits above the answer because a caveat read after the
+      claim it qualifies has already been believed, and it is always rendered
+      rather than revealed on hover so it survives touch and keyboard use.
+    -->
+    <div class="trust-row" *ngIf="isAssistant && hasTrustRow">
+      <span
+        class="confidence-pill"
+        [class.high]="confidenceBand === 'high'"
+        [class.moderate]="confidenceBand === 'moderate'"
+        [class.low]="confidenceBand === 'low'"
+        *ngIf="confidenceBand"
+      >
+        <span class="confidence-band">{{ confidenceBandLabel }}</span>
+        <span class="confidence-value">{{ confidencePercent }}%</span>
+        <span class="confidence-note" *ngIf="confidenceNote">· {{ confidenceNote }}</span>
+      </span>
+
       <button
+        type="button"
+        class="guard-badge"
+        [class.high]="guardSeverity === 'high'"
+        [class.medium]="guardSeverity === 'medium'"
+        [class.low]="guardSeverity === 'low'"
+        *ngIf="hasGuardWarning"
+        (click)="toggleMetadata()"
+        [attr.aria-expanded]="showMetadata"
+        [title]="guardBadgeTitle"
+      >
+        {{ guardBadgeLabel }}
+      </button>
+    </div>
+
+    <!-- Reasoning Section -->
+    <div class="reasoning-section" *ngIf="isAssistant && hasReasoningPanel">
+      <button
+        type="button"
         class="reasoning-toggle"
         (click)="toggleReasoning()"
+        [attr.aria-expanded]="showReasoning"
+        [attr.aria-controls]="reasoningPanelId"
         title="Toggle reasoning visibility"
       >
-        <span class="reasoning-icon">
-          {{ showReasoning ? '▼' : '▶' }}
+        <span class="reasoning-icon" aria-hidden="true">
+          
         </span>
         <span class="reasoning-label"> AI Thinking Process </span>
-        <span class="reasoning-confidence" *ngIf="meta.confidence_final">
-          ({{ (meta.confidence_final * 100).toFixed(0) }}% confident)
+        <!-- Reasoning can stream into a collapsed panel, so the activity has to
+             be advertised on the closed toggle itself. -->
+        <span class="reasoning-live" *ngIf="isReasoningStreaming">
+          <span class="mini-dots" aria-hidden="true">
+            <span class="mini-dot"></span>
+            <span class="mini-dot"></span>
+            <span class="mini-dot"></span>
+          </span>
+          thinking
         </span>
       </button>
-      <div class="reasoning-content" *ngIf="showReasoning">
-        {{ meta.reasoning || '' }}{{ meta.reasoning ? '' : ' (Disabled)' }}
+      <div class="reasoning-content" [id]="reasoningPanelId" *ngIf="showReasoning">
+        {{ message.meta?.reasoning || '' }}
       </div>
     </div>
 
@@ -33,12 +76,23 @@
 
     <!-- Main Content -->
     <div
+      #mainContent
       class="main-content markdown-body"
       *ngIf="isAssistant"
       [innerHTML]="message.content | markdown"
     ></div>
     <div class="main-content" *ngIf="!isAssistant">
       {{ message.content }}
+    </div>
+
+    <!-- Live generation status, at the end of the text the user is reading -->
+    <div class="stream-status" *ngIf="isStreaming" role="status" aria-live="polite">
+      <span class="mini-dots" aria-hidden="true">
+        <span class="mini-dot"></span>
+        <span class="mini-dot"></span>
+        <span class="mini-dot"></span>
+      </span>
+      <span class="stream-text">{{ streamStatusText }}</span>
     </div>
   </div>
 
@@ -48,14 +102,18 @@
       [(ngModel)]="editedContent"
       class="edit-textarea"
       appAutoResize
+      aria-label="Edit message"
       placeholder="Edit your message..."
       (keydown.enter)="onEnterKey($event)"
       (keydown.escape)="cancelEdit()"
     ></textarea>
 
     <div class="edit-actions">
-      <button class="btn-edit-action btn-cancel" (click)="cancelEdit()">Cancel</button>
+      <button type="button" class="btn-edit-action btn-cancel" (click)="cancelEdit()">
+        Cancel
+      </button>
       <button
+        type="button"
         class="btn-edit-action btn-resend"
         (click)="saveAndResend()"
         [disabled]="!editedContent.trim()"
@@ -66,21 +124,26 @@
   </div>
 
   <!-- Action Buttons -->
-  <div class="message-actions" *ngIf="!isEditing">
-    <button class="remember" (click)="remember()" *ngIf="isUser || isAssistant">
+  <!-- Actions act on a finished message: an empty bubble that is still
+       streaming has nothing to remember, inspect or speak yet. -->
+  <div class="message-actions" *ngIf="!isEditing && message.content">
+    <button type="button" class="remember" (click)="remember()" *ngIf="isUser || isAssistant">
       {{ message.remembered ? 'Saved' : 'Remember' }}
     </button>
 
     <button
+      type="button"
       class="metadata"
       *ngIf="isAssistant && message.meta"
       (click)="toggleMetadata()"
+      [attr.aria-expanded]="showMetadata"
       title="Toggle response metadata"
     >
       Context
     </button>
 
     <button
+      type="button"
       class="speak"
       [class.speaking]="isSpeaking"
       *ngIf="canSpeak"
@@ -92,7 +155,9 @@
       {{ isSpeakLoading ? '…' : isSpeaking ? 'Stop' : 'Speak' }}
     </button>
 
-    <button class="edit" *ngIf="isUser && isLastUserMessage" (click)="startEdit()">Edit</button>
+    <button type="button" class="edit" *ngIf="isUser && isLastUserMessage" (click)="startEdit()">
+      Edit
+    </button>
   </div>
 
   <app-context-indicator

@@ -31,9 +31,18 @@ export class ModelsPage implements OnInit {
     this.store.loadInstalled();
   }
 
+  /**
+   * The query the currently displayed results belong to. Empty means no search
+   * has run, which is what separates "nothing found" from "nothing asked".
+   */
+  searchedQuery = '';
+
   onSearchInput(): void {
     if (this.searchTimer) clearTimeout(this.searchTimer);
-    this.searchTimer = setTimeout(() => this.store.search(this.query), 350);
+    this.searchTimer = setTimeout(() => {
+      this.searchedQuery = this.query.trim();
+      this.store.search(this.query);
+    }, 350);
   }
 
   repoId(result: ModelSearchResult): string {

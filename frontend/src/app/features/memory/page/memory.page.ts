@@ -17,7 +17,9 @@ import { ErrorBannerComponent } from '../../../shared/ui/banner/error-banner.com
 export class MemoryPage {
   private _sessionId = signal<string | null>(null);
   private searchTimer: any;
-  isCategoryDropdownOpen = false;
+
+  /** Live search box value; also tells a filtered-empty list from an empty store */
+  searchQuery = '';
 
   /** Two-click delete confirmation: id of the memory pending confirmation */
   confirmingDeleteId: string | null = null;
@@ -45,6 +47,53 @@ export class MemoryPage {
 
   newMemory = '';
   newCategory: 'preference_or_fact' | 'important' | 'other' = 'preference_or_fact';
+
+
+  /** Whether the category listbox is open. */
+  categoryOpen = false;
+
+  get currentCategoryLabel(): string {
+    return (
+      this.categoryOptions.find((o) => o.value === this.newCategory)?.label ??
+      this.categoryOptions[0].label
+    );
+  }
+
+  toggleCategory(): void {
+    this.categoryOpen = !this.categoryOpen;
+  }
+
+  pickCategory(value: 'preference_or_fact' | 'important' | 'other'): void {
+    this.newCategory = value;
+    this.categoryOpen = false;
+  }
+
+  /**
+   * Arrow keys move through the list and Escape closes it, so the control is
+   * operable without a pointer even though it is not a native select.
+   */
+  onCategoryKeydown(event: KeyboardEvent): void {
+    const values = this.categoryOptions.map((o) => o.value);
+    const at = values.indexOf(this.newCategory);
+    if (event.key === 'Escape') {
+      this.categoryOpen = false;
+      return;
+    }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (!this.categoryOpen) {
+        this.categoryOpen = true;
+        return;
+      }
+      const next = event.key === 'ArrowDown' ? at + 1 : at - 1;
+      this.newCategory = values[Math.max(0, Math.min(values.length - 1, next))];
+      return;
+    }
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      this.categoryOpen = !this.categoryOpen;
+    }
+  }
 
   readonly categoryOptions: {
     value: 'preference_or_fact' | 'important' | 'other';
@@ -78,6 +127,11 @@ export class MemoryPage {
     this.store.compress(this.chatStore.currentModel().id);
   }
 
+  /** A query short enough to be ignored is not a filter */
+  isFiltered(): boolean {
+    return this.searchQuery.trim().length >= 2;
+  }
+
   onSearch(q: string) {
     clearTimeout(this.searchTimer);
 
@@ -92,19 +146,5 @@ export class MemoryPage {
     this.searchTimer = setTimeout(() => {
       this.store.search(q);
     }, 300);
-  }
-
-  toggleCategoryDropdown(event: MouseEvent) {
-    event.stopPropagation();
-    this.isCategoryDropdownOpen = !this.isCategoryDropdownOpen;
-  }
-
-  selectCategory(value: 'preference_or_fact' | 'important' | 'other') {
-    this.newCategory = value;
-    this.isCategoryDropdownOpen = false;
-  }
-
-  getCurrentCategoryLabel(): string {
-    return this.categoryOptions.find((opt) => opt.value === this.newCategory)?.label || 'Select';
   }
 }

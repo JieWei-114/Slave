@@ -20,7 +20,7 @@ import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, RouterLink } from '@angular/router';
 import { HttpClient } from '@angular/common/http';
 
-import { ChatStore } from '../store/chat.store';
+import { ChatStore, NEW_SESSION_ID } from '../store/chat.store';
 import { AVAILABLE_MODELS, AIModel } from '../services/chat.model';
 import { AppButtonComponent } from '../../../shared/ui/button/app-button.component';
 import { ChatMessageBubbleComponent } from '../../../shared/ui/chat-box/chat-message-buble.component';
@@ -64,6 +64,8 @@ export class ChatPage implements OnInit, AfterViewInit, OnDestroy {
   models = signal<AIModel[]>(AVAILABLE_MODELS);
   noModelsInstalled = signal(false);
   isDropdownOpen = false;
+  /** Keyboard cursor inside the open model listbox; -1 means nothing highlighted */
+  activeModelIndex = -1;
   isErrorDismissed = signal(false);
   /** Whether the topic-break divider is expanded to show the stored summary */
   showTopicSummary = signal(false);
@@ -109,7 +111,7 @@ export class ChatPage implements OnInit, AfterViewInit, OnDestroy {
   ) {
     // Watch for route parameter changes (session ID)
     route.paramMap.subscribe((params: any) => {
-      const id = params.get('id') ?? 'default';
+      const id = params.get('id') ?? NEW_SESSION_ID;
       this.store.selectSession(id);
       this.isErrorDismissed.set(false);
       this.showTopicSummary.set(false);
@@ -447,12 +449,37 @@ export class ChatPage implements OnInit, AfterViewInit, OnDestroy {
    * Show the typing indicator while the AI is working and no
    * assistant tokens have arrived yet.
    */
+  /**
+   * Whether to show the page-level pending indicator.
+   *
+   * Only while the assistant's bubble does not exist yet. Once it does, that
+   * bubble owns the streaming indicator — showing both puts two "Thinking…"
+   * lines on screen for one state.
+   */
   get isTyping(): boolean {
     if (!this.store.loading()) return false;
     const messages = this.store.messageList();
     if (!messages.length) return false;
-    const last = messages[messages.length - 1];
-    return last.role === 'user' || (last.role === 'assistant' && !last.content);
+    return messages[messages.length - 1].role === 'user';
+  }
+
+  /**
+   * Wording for the pre-first-token indicator. Once tokens arrive the bubble
+   * itself carries the live status, so this only covers the opening wait.
+   */
+  get pendingStatusText(): string {
+    const status = this.store.verificationStatus();
+    if (status.type === 'verifying' && status.message) return status.message;
+    return 'Thinking…';
+  }
+
+  /**
+   * True for the assistant message currently receiving tokens, so the bubble
+   * can carry a status line for the whole generation.
+   */
+  isStreamingMessage(msg: { role: string }, index: number): boolean {
+    if (!this.store.loading() || msg.role !== 'assistant') return false;
+    return index === this.store.messageList().length - 1;
   }
 
   /**
@@ -569,16 +596,78 @@ export class ChatPage implements OnInit, AfterViewInit, OnDestroy {
   toggleDropdown(event: MouseEvent) {
     event.stopPropagation();
     this.isDropdownOpen = !this.isDropdownOpen;
+    this.activeModelIndex = this.isDropdownOpen ? this.currentModelIndex() : -1;
   }
 
   selectModel(model: any) {
     this.onModelChange(model.id);
     this.isDropdownOpen = false;
+    this.activeModelIndex = -1;
+  }
+
+  /** id of the highlighted option, for aria-activedescendant on the trigger */
+  get activeOptionId(): string | null {
+    return this.isDropdownOpen && this.activeModelIndex >= 0
+      ? `model-option-${this.activeModelIndex}`
+      : null;
+  }
+
+  private currentModelIndex(): number {
+    const id = this.store.currentModel().id;
+    const index = this.models().findIndex((m) => m.id === id);
+    return index >= 0 ? index : 0;
+  }
+
+  /**
+   * Keyboard support for the select-only combobox trigger.
+   * Enter and Space already reach toggleDropdown via the button's synthetic
+   * click, so Enter is intercepted here only to commit an arrow-key highlight.
+   */
+  onSelectKeydown(event: KeyboardEvent): void {
+    const count = this.models().length;
+    if (!count) return;
+
+    switch (event.key) {
+      case 'ArrowDown':
+      case 'ArrowUp': {
+        event.preventDefault();
+        if (!this.isDropdownOpen) {
+          this.isDropdownOpen = true;
+          this.activeModelIndex = this.currentModelIndex();
+          return;
+        }
+        const step = event.key === 'ArrowDown' ? 1 : -1;
+        this.activeModelIndex = (this.activeModelIndex + step + count) % count;
+        return;
+      }
+      case 'Home':
+      case 'End':
+        if (!this.isDropdownOpen) return;
+        event.preventDefault();
+        this.activeModelIndex = event.key === 'Home' ? 0 : count - 1;
+        return;
+      case 'Enter':
+        if (!this.isDropdownOpen || this.activeModelIndex < 0) return;
+        event.preventDefault();
+        this.selectModel(this.models()[this.activeModelIndex]);
+        return;
+      case 'Escape':
+        if (!this.isDropdownOpen) return;
+        event.preventDefault();
+        this.isDropdownOpen = false;
+        this.activeModelIndex = -1;
+        return;
+      case 'Tab':
+        this.isDropdownOpen = false;
+        this.activeModelIndex = -1;
+        return;
+    }
   }
 
   @HostListener('document:click')
   onClickOutside() {
     this.isDropdownOpen = false;
+    this.activeModelIndex = -1;
   }
 
   dismissError() {

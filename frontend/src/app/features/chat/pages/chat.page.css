@@ -5,13 +5,19 @@
   margin: 0 auto;
 }
 
+/* Full-bleed: this is the top edge of the window, so it carries a hairline
+   rather than a corner radius. Rounding a full-width bar reads as the app
+   sitting inside a card. */
 .chat-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 10px;
-  background: var(--primary-light);
-  border-radius: 12px 12px 0 0;
+  gap: var(--spacing-md);
+  height: var(--header-h);
+  padding: 0 var(--spacing-lg);
+  background: var(--primary-second);
+  border-bottom: 1px solid var(--border-subtle);
+  flex: 0 0 auto;
 }
 
 .header-left {
@@ -19,82 +25,55 @@
   align-items: center;
   gap: 15px;
   overflow: visible;
+  /* Allows the flex children below to shrink instead of pushing the status
+     chip out of the header when a model name or description is long. */
+  min-width: 0;
 }
 
 .custom-select-container {
   position: relative;
   display: inline-block;
-  z-index: 10;
+  z-index: var(--z-dropdown);
+  min-width: 0;
+  max-width: 260px;
 }
 
-.selected-value {
-  padding: 8px 16px;
-  background: var(--primary-lite);
-  border-radius: 10px;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  gap: 8px;
+
+/* Truncates the name only, so the arrow stays visible at any name length. */
+.selected-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.selected-value:hover {
-  transform: translateY(-2px);
-  box-shadow: var(--shadow-lg);
-}
 
-.selected-value.active {
-  box-shadow: var(--shadow-lg);
-}
 
-.custom-options-wrapper {
-  position: absolute;
-  top: 110%;
-  left: 0;
-  min-width: 100%;
-  background: var(--primary-lite);
-  border-radius: 12px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
-  z-index: 999;
-  overflow: hidden;
-  max-height: 300px;
-  overflow-y: auto;
-}
 
-.custom-option {
-  padding: 10px 16px;
-  cursor: pointer;
-  color: white;
-  transition: background 0.2s;
-  background: var(--primary-lite);
-}
 
-.custom-option:hover {
-  background: var(--primary-light);
-  transform: translateY(-2px);
-  box-shadow: var(--shadow-lg);
-}
+/* Keyboard highlight needs a non-colour cue as well as the background. */
 
-.arrow {
-  transition: transform 0.3s;
-}
-.arrow.open {
-  transform: rotate(180deg);
-}
 
 .model-description {
-  color: white;
+  color: var(--text-secondary);
+  font-size: var(--fs-md);
   padding: 0 12px;
-  border-left: 2px solid white;
+  border-left: 2px solid var(--border-subtle);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .status {
-  width: 15%;
+  flex: 0 0 auto;
   display: flex;
   justify-content: center;
   align-items: center;
-  color: white;
-  padding: 10px 30px;
+  height: var(--control-h-sm);
+  color: var(--text-primary);
+  font-size: var(--fs-md);
+  padding: 0 var(--spacing-md);
   background: var(--primary-lite);
   border-radius: var(--radius-md);
   transition: all var(--transition-base);
@@ -104,13 +83,25 @@
   animation: pulse 1.5s infinite;
 }
 
-/* Topic-break divider between messages */
+/* Topic-break divider between messages. A real button, so the expandable
+   variant is reachable by keyboard; the flat variant is disabled and so drops
+   out of the tab order rather than trapping focus on inert decoration. */
 .topic-divider {
   display: flex;
   align-items: center;
+  width: 100%;
   gap: 10px;
   margin: 12px 0;
+  padding: 0;
+  background: none;
+  border: none;
+  color: inherit;
   user-select: none;
+}
+
+.topic-divider:disabled {
+  cursor: default;
+  opacity: 1;
 }
 
 .topic-divider.expandable {
@@ -120,23 +111,23 @@
 .topic-divider-line {
   flex: 1;
   height: 1px;
-  background: var(--gray-300);
+  background: var(--border-subtle);
 }
 
 .topic-divider-text {
-  font-size: 12px;
-  color: var(--gray-500);
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
   white-space: nowrap;
 }
 
 .topic-summary {
   margin: 0 auto 12px;
   max-width: 80%;
-  padding: 8px 12px;
-  font-size: 12px;
-  color: var(--gray-500);
-  background: var(--gray-100);
-  border: 1px solid var(--gray-300);
+  padding: var(--spacing-sm) var(--spacing-md);
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+  background: var(--primary-second);
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
 }
 
@@ -151,11 +142,14 @@
 }
 
 .chat-window {
-  background: var(--primary-dark);
-  padding: 25px;
+  background: var(--primary-second);
+  padding: var(--spacing-lg) var(--spacing-lg) 0;
   scroll-behavior: smooth;
-  overflow-y: scroll;
-  height: 100%;
+  /* `auto`, not `scroll`: a permanent gutter on an empty conversation shows a
+     scrollbar track with nothing to scroll. */
+  overflow-y: auto;
+  flex: 1 1 auto;
+  min-height: 0;
 }
 
 .skeleton-container {
@@ -170,7 +164,7 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  color: white;
+  color: var(--text-secondary);
   text-align: center;
   min-height: 100%;
 }
@@ -194,24 +188,27 @@
 .typing-indicator {
   display: flex;
   align-items: center;
+  gap: var(--spacing-sm);
+  padding: 0 15px;
+}
+
+.typing-indicator .dots {
+  display: inline-flex;
+  align-items: flex-end;
   gap: 5px;
-  padding: 0px 15px;
+  height: 15px;
 }
 
 .typing-indicator .dot {
   width: 5px;
   height: 5px;
-  background: var(--gray-400);
+  background: var(--text-muted);
   border-radius: 50%;
   animation: typing 1.5s infinite;
 }
 
 .typing-indicator .dot:nth-child(2) {
-  animation-delay: 0.1s;
-}
-
-.typing-indicator .dot:nth-child(3) {
-  animation-delay: 0.2s;
+  animation-delay: 0.15s;
 }
 
 .typing-indicator .dot:nth-child(3) {
@@ -219,7 +216,12 @@
 }
 
 .typing-indicator .dot:nth-child(4) {
-  animation-delay: 0.4s;
+  animation-delay: 0.45s;
+}
+
+.typing-text {
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
 }
 
 @keyframes typing {
@@ -236,61 +238,124 @@
 }
 
 .chat-input-wrapper {
-  padding: 10px;
-  background: var(--primary-light);
-  border-radius: 0 0 12px 12px;
+  padding: var(--spacing-md) var(--spacing-lg) var(--spacing-lg);
+  background: var(--primary-second);
+  flex: 0 0 auto;
 }
 
-/* New-topic button at the left of the input row */
-.btn-new-topic {
-  display: flex;
-  align-items: center;
-}
-
+/*
+ * One row, bottom-aligned: the textarea is the only control that grows, so
+ * anchoring to the baseline keeps every button on the same line as the last
+ * line of typed text. Every control is sized from the shared height tokens
+ * rather than from its own padding, which is what keeps them equal.
+ */
+/*
+ * The composer is one surface. Everything inside it — the textarea and every
+ * control — is bare, because a bordered field inside a bordered container
+ * reads as a box inside a box, and the two rings compound into a glow.
+ * The container owns the border, the rounding and the focus state.
+ */
 .chat-input {
   display: flex;
+  align-items: flex-end;
   gap: var(--spacing-xs);
-  gap: 10px;
+  max-width: 780px;
+  margin: 0 auto;
+  padding: var(--spacing-xs) var(--spacing-xs) var(--spacing-xs) var(--spacing-sm);
+  background: var(--primary-dark);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-xl);
+  transition: border-color var(--transition-fast);
+}
+
+.chat-input:hover {
+  border-color: var(--border-quiet);
+}
+
+/* The container carries focus for the field inside it, so the ring appears
+   around the composer rather than around a nested box. */
+.chat-input:focus-within {
+  border-color: var(--border-quiet);
+  background: var(--primary-light);
+}
+
+.btn-new-topic,
+.btn-upload,
+.btn-remove,
+.btn-send,
+.btn-stop {
+  display: flex;
+  align-items: stretch;
+  flex: 0 0 auto;
+}
+
+/* ::ng-deep reaches the <button> inside app-button, which owns its own
+   padding-derived height and cannot otherwise be normalised from here. */
+.btn-new-topic ::ng-deep .app-button,
+.btn-upload ::ng-deep .app-button,
+.btn-remove ::ng-deep .app-button,
+.btn-send ::ng-deep .app-button,
+.btn-stop ::ng-deep .app-button {
+  height: var(--control-h);
+  min-width: auto;
+  padding: 0 var(--spacing-md);
+  border-radius: var(--radius-lg);
+}
+
+/* The primary action is the only taller control, which is what makes it read
+   as primary rather than needing a colour of its own. */
+.btn-send ::ng-deep .app-button {
+  height: var(--control-h-lg);
+  padding: 0 var(--spacing-lg);
+  font-weight: 600;
 }
 
 .chat-input textarea {
-  width: 100%;
+  flex: 1 1 auto;
+  /* Paired with flex-basis auto so a long draft cannot widen the row */
+  min-width: 0;
   resize: none;
-  padding: 10px;
-  border-radius: var(--radius-md);
-  color: white;
-  background: var(--primary-lite);
+  /* Bare: the container is the field. */
+  padding: 10px var(--spacing-sm);
   border: none;
-  transition: all var(--transition-base);
+  border-radius: 0;
+  color: var(--text-primary);
+  background: transparent;
   overflow-y: auto;
-  min-height: 40px;
+  min-height: var(--control-h);
   max-height: 180px;
 }
 
-.chat-input textarea:focus {
-  box-shadow: var(--shadow-lg);
-  background: var(--primary-lite);
+/* The composer container carries hover and focus for the field inside it. The
+   field itself paints nothing: it has no border and no radius, so any ring on
+   it would be a square drawn inside a rounded surface. */
+.chat-input textarea:hover,
+.chat-input textarea:focus,
+.chat-input textarea:focus-visible {
+  outline: none;
+  border: none;
+  box-shadow: none;
+  background: transparent;
 }
 
-.chat-input textarea:hover:not(:disabled) {
-  box-shadow: var(--shadow-lg);
-  background: var(--primary-lite);
-}
 
 .chat-input textarea:disabled {
-  background: var(--primary-lite);
+  background: var(--secondary-dark);
   cursor: not-allowed;
-  color: var(--gray-500);
+  color: var(--text-muted);
 }
 
 .input-actions {
   display: flex;
   align-items: center;
+  gap: var(--spacing-sm);
+  flex: 0 0 auto;
 }
 
 .file-input-wrapper {
   display: flex;
-  align-items: center;
+  align-items: stretch;
+  flex: 0 0 auto;
 }
 
 .file-input {
@@ -303,8 +368,8 @@
 
 .file-meta {
   margin-top: 10px;
-  color: var(--gray-300);
-  font-size: 12px;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
 }
 
 .image-preview {
@@ -325,21 +390,22 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 34px;
-  height: 34px;
-  margin-right: 6px;
+  /* No fixed width: the label sizes the control so its horizontal padding has
+     somewhere to go. A square is only right for a glyph; this reads a word. */
+  width: auto;
+  height: var(--control-h);
+  flex: 0 0 auto;
   border: none;
-  border-radius: var(--radius-md);
-  background: var(--gray-500);
-  color: white;
-  font-size: 14px;
+  border-radius: var(--radius-pill);
+  background: var(--primary-lite);
+  color: var(--text-primary);
+  font-size: var(--fs-base);
   cursor: pointer;
   transition: all var(--transition-base);
 }
 
 .btn-mic:hover:not(:disabled) {
-  background: var(--gray-600);
-  transform: scale(1.05);
+  background: var(--accent-bg);
 }
 
 .btn-mic:disabled {
@@ -367,7 +433,7 @@
   margin-top: var(--spacing-md);
   padding: var(--spacing-md) var(--spacing-lg);
   background: var(--primary-second);
-  border: 1px solid var(--gray-700);
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
   display: flex;
   flex-direction: column;
@@ -377,8 +443,8 @@
 
 .no-models-callout p {
   margin: 0;
-  font-size: 13px;
-  color: var(--gray-300);
+  font-size: var(--fs-md);
+  color: var(--text-secondary);
 }
 
 .btn-open-models {
@@ -386,7 +452,7 @@
   border: none;
   border-radius: var(--radius-md);
   background: var(--accent-color);
-  color: var(--gray-900);
+  color: var(--on-accent);
   font-weight: 600;
   cursor: pointer;
   transition: all var(--transition-base);
@@ -394,5 +460,120 @@
 
 .btn-open-models:hover {
   background: var(--accent-lite);
+  color: var(--on-accent);
   transform: scale(1.03);
+}
+
+
+/* ── CSS-drawn carets ──────────────────────────────────────────────────────
+ * A caret is geometry, not an icon: a text arrow renders as a heavy glyph
+ * whose weight and baseline vary by platform font. */
+
+
+/* ── Composer controls ────────────────────────────────────────────────────
+ * Quiet text buttons inside the composer surface. They must not compete with
+ * Send, which is the only filled control in the row. */
+.chat-input ::ng-deep .btn-new-topic > button,
+.chat-input ::ng-deep .btn-upload > button,
+.chat-input ::ng-deep .btn-remove > button,
+.chat-input .btn-mic {
+  height: var(--control-h);
+  /* Enough breathing room that the hover fill reads as a control rather than
+     as a highlight tight around the word. */
+  padding: 0 var(--spacing-md);
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+  background: transparent;
+  border: none;
+  /* Pill, to match the composer it sits inside: a 10px fill inside a 24px
+     container reads as a different component. */
+  border-radius: var(--radius-pill);
+  white-space: nowrap;
+}
+
+.chat-input ::ng-deep .btn-new-topic > button:hover:not(:disabled),
+.chat-input ::ng-deep .btn-upload > button:hover:not(:disabled),
+.chat-input ::ng-deep .btn-remove > button:hover:not(:disabled),
+.chat-input .btn-mic:hover:not(:disabled) {
+  color: var(--text-primary);
+  background: var(--accent-bg);
+}
+
+.chat-input .btn-mic.recording {
+  color: var(--error-color);
+  background: var(--error-bg);
+}
+
+/* Send is the one filled control: white on dark, per the neutral primary. */
+.chat-input ::ng-deep .btn-send > button,
+.chat-input ::ng-deep .btn-stop > button {
+  height: var(--control-h-sm);
+  padding: 0 var(--spacing-md);
+  font-size: var(--fs-md);
+  font-weight: 600;
+  color: var(--on-accent);
+  background: var(--accent-color);
+  border: none;
+  border-radius: var(--radius-pill);
+}
+
+.chat-input ::ng-deep .btn-send > button:disabled {
+  color: var(--text-muted);
+  background: var(--primary-lite);
+}
+
+/* The composer is centred on the same measure as the messages, so the column
+   does not jump width between reading and typing. */
+.messages,
+.empty-state {
+  max-width: 780px;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+
+/* ── Header right ─────────────────────────────────────────────────────────
+ * "Thinking…" is output and only renders while generating, so it must not
+ * occupy a control-shaped chip that reads as a button when idle. */
+.header-right {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  flex: 0 0 auto;
+}
+
+.header-right .status {
+  font-size: var(--fs-md);
+  color: var(--text-muted);
+  background: none;
+  padding: 0;
+  white-space: nowrap;
+}
+
+/* A conversation-level action belongs beside the model, not in the composer:
+   the composer is for composing a message. */
+.header-right ::ng-deep .btn-new-topic > button {
+  height: var(--control-h-sm);
+  padding: 0 var(--spacing-md);
+  font-size: var(--fs-md);
+  color: var(--text-secondary);
+  background: transparent;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-pill);
+  white-space: nowrap;
+}
+
+.header-right ::ng-deep .btn-new-topic > button:hover:not(:disabled) {
+  color: var(--text-primary);
+  border-color: var(--border-quiet);
+  background: var(--accent-bg);
+}
+
+/* The picker anchors the shared popup panel; the look itself is global. */
+.custom-select-container {
+  position: relative;
+}
+
+.custom-select-container .popup-panel {
+  left: 0;
 }

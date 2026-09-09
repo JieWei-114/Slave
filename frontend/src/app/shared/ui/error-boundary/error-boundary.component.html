@@ -1,12 +1,24 @@
-<div class="error-overlay" *ngIf="error" (click)="close.emit()">
-  <div class="error-boundary" (click)="$event.stopPropagation()">
-    <div class="error-icon">!</div>
-    <h3 class="error-title">Something went wrong</h3>
-    <p class="error-message">{{ error }}</p>
+<div class="error-overlay" *ngIf="error" (click)="onDismiss()">
+  <div
+    #dialog
+    class="error-boundary"
+    role="alertdialog"
+    aria-modal="true"
+    aria-labelledby="error-boundary-title"
+    aria-describedby="error-boundary-message"
+    tabindex="-1"
+    (click)="$event.stopPropagation()"
+    (keydown)="onKeydown($event)"
+  >
+    <div class="error-icon" aria-hidden="true">!</div>
+    <h3 class="error-title" id="error-boundary-title">Something went wrong</h3>
+    <p class="error-message" id="error-boundary-message">{{ error }}</p>
 
     <div class="button-group">
-      <button class="retry-button" (click)="retry.emit()" *ngIf="showRetry">Try Again</button>
-      <button class="close-button" (click)="close.emit()">Dismiss</button>
+      <button type="button" class="retry-button" (click)="onRetry()" *ngIf="showRetry">
+        Try Again
+      </button>
+      <button type="button" class="close-button" (click)="onDismiss()">Dismiss</button>
     </div>
   </div>
 </div>

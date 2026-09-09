@@ -1,148 +1,153 @@
 /* fixed default width lives on the host — the same element the drag-resize
-   writes its inline width to, so user resize overrides it */
-:host {
+   writes its inline width to, so user resize overrides it */:host {
   display: block;
   width: 440px;
-  min-width: 390px;
+  /* Wide enough for the tab strip and Close on one line. Below this the header
+     would have to scroll or wrap, and both are worse than simply not letting
+     the panel get that narrow. */
+  min-width: 400px;
   max-width: 600px;
-}
-
-.panel {
+}.panel {
+  /* containing block for the absolutely positioned resize handle */
+  position: relative;
+  background: var(--primary-color);
+  border-left: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
   height: 100%;
   width: 100%;
-}
-
-.panel-tabs {
+}.panel-tabs {
   display: flex;
   align-items: center;
-  border-radius: 12px 12px 0 0;
-  padding: 10px;
-  background: var(--primary-light);
-}
-
-.panel-button-m {
-  padding: 10px;
-  border-radius: 10px 0 0 0;
+  gap: var(--spacing-sm);
+  height: var(--header-h);
+  flex: 0 0 auto;
+  padding: 0 var(--spacing-md);
+  /* Matches the panel body: a header painted on the canvas colour made the
+     panel look like two stacked regions. */
+  background: var(--primary-color);
+  border-bottom: 1px solid var(--border-subtle);
+}/*
+ * The selected tab carries three independent signals — a raised surface, the
+ * brightest ink with more weight. Colour alone is not a sufficient cue, so
+ * fill and weight both carry the state.
+ */
+.panel-tab {
+  flex: 0 0 auto;
+  padding: 0 var(--spacing-md);
+  min-height: var(--control-h-sm);
+  border: none;
+  border-radius: var(--radius-md);
   cursor: pointer;
-  transition: all 0.2s ease;
-  background: var(--primary-lite);
-  color: #ffffff;
-}
-
-.panel-button-m:hover {
-  color: var(--gray-400);
-}
-
-.panel-button-m.active {
-  background: var(--primary-lite);
-  color: #ffffff;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
-}
-
-.panel-button-f {
-  padding: 10px;
-  border-radius: 0;
-  cursor: pointer;
-  transition: all 0.2s ease;
-  background: var(--primary-lite);
-  color: #ffffff;
-}
-
-.panel-button-f:hover {
-  color: var(--gray-400);
-}
-
-.panel-button-f.active {
-  background: var(--primary-lite);
-  color: #ffffff;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
-}
-
-.panel-button-w {
-  padding: 10px;
-  border-radius: 0;
-  cursor: pointer;
-  transition: all 0.2s ease;
-  background: var(--primary-lite);
-  color: #ffffff;
-}
-
-.panel-button-w:hover {
-  color: var(--gray-400);
-}
-
-.panel-button-w.active {
-  background: var(--primary-lite);
-  color: #ffffff;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
-}
-
-.panel-button-r {
-  padding: 10px;
-  border-radius: 0 0 10px 0;
-  cursor: pointer;
-  transition: all 0.2s ease;
-  background: var(--primary-lite);
-  color: #ffffff;
-}
-
-.panel-button-r:hover {
-  color: var(--gray-400);
-}
-
-.panel-button-r.active {
-  background: var(--primary-lite);
-  color: #ffffff;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
-}
-
-.panel-close {
-  margin-left: auto;
+  white-space: nowrap;
+  font-size: var(--fs-md);
+  font-weight: 400;
   background: transparent;
-  color: white;
-  cursor: pointer;
-  border-radius: 8px;
-  padding: 10px 15px;
-  transition: all 0.2s ease;
-}
-
-.panel-close:hover {
+  color: var(--text-muted);
+  transition:
+    background var(--transition-fast),
+    color var(--transition-fast);
+}.panel-tab:hover:not(.active) {
+  background: var(--primary-dark);
+  color: var(--text-primary);
+}/*
+ * A filled pill plus the brightest ink at weight 600. No underline: an inset
+ * bottom shadow on a rounded pill follows the corners, so it reads as a broken
+ * outline around the tab rather than as a rule beneath it.
+ */
+.panel-tab.active {
   background: var(--primary-lite);
-  box-shadow: 0 5px 15px rgba(0, 0, 0, 0.5);
-  background: var(--error-color);
-}
-
-.panel-content {
+  color: var(--text-primary);
+  font-weight: 600;
+}.panel-close:hover {
+  background: var(--primary-dark);
+  color: var(--text-primary);
+}.panel-content {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
-}
-
-.panel-tab-content {
+}.panel-tab-content {
   height: 100%;
-}
-.panel-resize-handle {
+}.panel-resize-handle {
   position: absolute;
   top: 0;
   left: 0;
   width: 8px;
   height: 100%;
   cursor: ew-resize;
-  z-index: 1000;
-}
-
+  z-index: var(--z-base);
+}/*
+ * The grip is short and appears on approach. A tall grey bar against the panel
+ * edge reads as a scrollbar, which is the one thing at that position it must
+ * not be mistaken for. The 8px hit area above stays the full height, so the
+ * target is unchanged whether or not the grip is drawn.
+ */
 .panel-resize-handle::before {
   content: '';
   position: absolute;
-  left: 5px;
-  top: 45%;
-  width: 5px;
-  height: 50px;
-  background: var(--gray-700);
-  border-radius: 2px;
+  left: 3px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 2px;
+  height: 28px;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  transition: background var(--transition-fast);
+}.panel-resize-handle:hover::before,
+.panel-resize-handle:focus-visible::before {
+  /* 3:1 against every panel ground, per WCAG 1.4.11 for a control boundary */
+  background: var(--border-color);
 }
 
-.panel-resize-handle:hover::before {
-  background: var(--gray-400);
+/*
+ * Under the mobile breakpoint the shell stacks the panel in the column flow,
+ * so it must be able to shrink below its desktop floor. max-width outranks the
+ * inline width the drag-resize writes, which keeps the panel inside the
+ * viewport whatever the stored width is.
+ */
+@media (max-width: 768px) {
+  :host {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .panel-resize-handle {
+    display: none;
+  }
+}/*
+ * No scroll container: the tabs wrap inside their own box if the panel is
+ * dragged too narrow for them, which needs no scrollbar and hides nothing.
+ *
+ * Wrapping belongs to the tablist alone. On the strip itself it also wraps
+ * Close, which is not a tab — that leaves the header two rows tall with Close
+ * orphaned on the second one.
+ */
+.panel-tabs {
+  overflow: visible;
+  flex-wrap: nowrap;
+  height: auto;
+  min-height: var(--header-h);
+}.panel-tablist {
+  display: flex;
+  align-items: stretch;
+  gap: var(--spacing-xs);
+  flex: 1 1 auto;
+  min-width: 0;
+  flex-wrap: wrap;
+}.panel-close {
+  margin-left: auto;
+  flex-shrink: 0;
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  border-radius: var(--radius-md);
+  min-height: var(--control-h-sm);
+  padding: 0 var(--spacing-sm);
+  font-size: var(--fs-sm);
+  transition: background var(--transition-fast),
+    color var(--transition-fast);
+  flex: 0 0 auto;
+  align-self: center;
 }

@@ -1,17 +1,17 @@
 .rules-container {
-  padding: 15px;
+  padding: var(--spacing-md);
   height: 100%;
   overflow: auto;
   transition: all var(--transition-base);
   background: var(--primary-dark);
-  border-radius: 0px 0px 10px 10px;
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
 }
 
 .rules-loading {
   padding: var(--spacing-md);
   border-radius: var(--radius-md);
   background: var(--primary-lite);
-  color: white;
+  color: var(--text-primary);
   border: none;
   margin-bottom: var(--spacing-md);
 }
@@ -20,12 +20,14 @@
   margin: 0;
 }
 
+/* A saturated red cannot reach AA on --primary-lite, so error text gets its own
+   dark tint as a backing. */
 .rules-error {
   padding: var(--spacing-md);
   border-radius: var(--radius-md);
-  background: var(--primary-lite);
+  background: var(--error-bg);
   color: var(--error-color);
-  border: none;
+  border: 1px solid var(--error-color);
   margin-bottom: var(--spacing-md);
 }
 
@@ -34,20 +36,21 @@
 }
 
 .rules-section {
-  border-bottom: 1px solid var(--gray-500);
+  border-bottom: 1px solid var(--border-subtle);
   margin-bottom: var(--spacing-lg);
 }
 
-.yellow {
-  padding-left: 10px;
-  border-radius: var(--radius-md);
-  border-left: 3px solid #ffc107;
-}
-
-.lite-yellow {
-  padding-right: 10px;
-  border-radius: var(--radius-md);
-  border-right: 3px solid #ffeaab;
+/*
+ * Every section is the same card. A stripe on one edge only says something if
+ * the edge means something, and here it did not — the side alternated per
+ * section, so it read as an inconsistency rather than as structure.
+ */
+.rules-section.rule-left,
+.rules-section.rule-right {
+  padding: var(--spacing-md);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--primary-dark);
 }
 
 .rules-section:last-of-type {
@@ -56,20 +59,14 @@
 
 .rules-section h3 {
   margin: 0 0 var(--spacing-xs) 0;
-  font-size: 1.125rem;
+  font-size: var(--fs-lg);
 }
 
 .rule-item {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 15px 10px 15px 10px;
-  transition: all 0.2s ease;
-}
-
-.rule-item:hover {
-  box-shadow: var(--shadow-lg);
-  border-radius: var(--radius-md);
+  padding: var(--spacing-md) var(--spacing-sm);
 }
 
 .rule-info {
@@ -80,8 +77,9 @@
 }
 
 .rule-desc {
-  padding-right: 10px;
-  font-size: 0.8rem;
+  padding-right: var(--spacing-sm);
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
 }
 
 /* Toggle Switch */
@@ -94,59 +92,78 @@
   cursor: pointer;
 }
 
+/* The checkbox is transparent but keeps the full box of the switch, so the
+   global focus ring has something to draw around. */
 .toggle-switch input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
   opacity: 0;
-  width: 0;
-  height: 0;
+  cursor: pointer;
 }
 
+/*
+ * Off reads as an empty outlined track, on as a solid fill, so the two states
+ * differ in fill and in knob position rather than in hue alone. The track
+ * border clears 3:1 against the panel behind it (WCAG 1.4.11).
+ */
 .slider {
   position: absolute;
-  cursor: pointer;
   top: 0;
   left: 0;
   right: 0;
   bottom: 0;
-  background-color: var(--gray-600);
-  transition: 0.3s;
+  background-color: transparent;
+  border: 1px solid var(--border-color);
+  transition: background-color var(--transition-base);
   border-radius: 24px;
+  pointer-events: none;
 }
 
 .slider:before {
   position: absolute;
   content: '';
-  height: 18px;
-  width: 18px;
+  height: 16px;
+  width: 16px;
   left: 3px;
   bottom: 3px;
-  background-color: white;
-  transition: 0.3s;
+  background-color: var(--border-color);
+  transition: transform var(--transition-base);
   border-radius: 50%;
 }
 
 .toggle-switch input:checked + .slider {
-  background-color: var(--gray-900);
+  background-color: var(--accent-color);
+  border-color: var(--accent-color);
 }
 
 .toggle-switch input:checked + .slider:before {
-  transform: translateX(24px);
-}
-
-.toggle-switch input:focus + .slider {
-  box-shadow: 0 0 0 2px var(--focus-ring);
+  background-color: var(--on-accent);
+  transform: translateX(26px);
 }
 
 .rule-item.advance-mode {
-  padding: 15px 10px;
-  margin-bottom: 10px;
-}
-
-.rule-item.advance-mode:hover {
-  background: linear-gradient(135deg, rgba(255, 193, 7, 0.15) 0%, rgba(255, 152, 0, 0.15) 100%);
+  padding: var(--spacing-md) var(--spacing-sm);
+  margin-bottom: var(--spacing-sm);
 }
 
 .rule-item.advance-mode .rule-name {
-  color: #ffffff;
+  color: var(--text-primary);
+}
+
+.badge {
+  margin-left: var(--spacing-xs);
+  padding: 1px var(--spacing-xs);
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+}
+
+.badge-advanced {
+  background: var(--accent-color);
+  color: var(--on-accent);
 }
 
 /* Customizable Limits Section */
@@ -154,18 +171,12 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 12px 10px;
+  padding: var(--spacing-sm) var(--spacing-sm);
   gap: var(--spacing-md);
-  transition: all 0.2s ease;
 }
 
 .bottom {
-  margin-bottom: 10px;
-}
-
-.limit-item:hover {
-  box-shadow: var(--shadow-lg);
-  border-radius: var(--radius-md);
+  margin-bottom: var(--spacing-sm);
 }
 
 .limit-info {
@@ -176,34 +187,37 @@
 }
 
 .limit-name {
-  font-size: 0.95rem;
+  font-size: var(--fs-base);
   font-weight: 500;
 }
 
 .limit-desc {
-  font-size: 0.75rem;
-  color: var(--gray-400);
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
 }
 
 .limit-input {
   width: 100px;
-  padding: 6px 8px;
+  height: var(--control-h-sm);
+  padding: 0 var(--spacing-sm);
   border-radius: var(--radius-sm);
-  border: 1px solid var(--gray-500);
+  border: 1px solid var(--border-color);
   background: var(--secondary-dark);
   color: var(--text-primary);
-  font-size: 0.9rem;
-  transition: all 0.2s ease;
+  font-size: var(--fs-base);
+  transition: border-color var(--transition-fast);
   flex-shrink: 0;
 }
 
-.limit-input:focus {
-  outline: none;
-  box-shadow: 0 0 0 2px var(--focus-ring);
+.limit-input::placeholder {
+  color: var(--text-muted);
 }
 
-.limit-input::placeholder {
-  color: var(--gray-500);
+/* A field with an edit that has not reached the server yet */
+.limit-input.pending,
+.instructions-textarea.pending {
+  border-color: var(--text-primary);
+  border-width: 2px;
 }
 
 /* Custom Instructions Section */
@@ -215,85 +229,106 @@
 
 .instructions-textarea {
   width: 100%;
-  padding: 10px 12px;
+  padding: var(--spacing-sm) var(--spacing-md);
   border-radius: var(--radius-md);
-  border: 1px solid var(--gray-500);
+  border: 1px solid var(--border-color);
   background: var(--secondary-dark);
   color: var(--text-primary);
-  font-size: 0.9rem;
+  font-size: var(--fs-base);
   font-family: inherit;
   resize: none;
-  transition: all 0.2s ease;
+  transition: border-color var(--transition-fast);
   min-height: 155px;
 }
 
-.instructions-textarea:focus {
-  outline: none;
-  box-shadow: 0 0 0 2px var(--focus-ring);
-}
-
 .instructions-textarea::placeholder {
-  color: var(--gray-500);
+  color: var(--text-muted);
 }
 
 /* Section Description */
 .section-description {
-  font-size: 0.85rem;
-  color: var(--gray-400);
-  margin: 4px 0 12px 0;
-}
-
-/* Success Message */
-.rules-success {
-  padding: var(--spacing-md);
-  border-radius: var(--radius-md);
-  background: var(--primary-lite);
-  color: white;
-  border: none;
-  margin-bottom: var(--spacing-md);
-}
-
-.rules-success p {
-  margin: 0;
+  font-size: var(--fs-md);
+  color: var(--text-muted);
+  margin: var(--spacing-xs) 0 var(--spacing-sm) 0;
 }
 
 /* Session Rules Header */
 .session-rules-header {
   display: flex;
   justify-content: space-between;
-  gap: 10px;
+  align-items: flex-start;
+  gap: var(--spacing-sm);
   margin-bottom: var(--spacing-lg);
   padding-bottom: var(--spacing-md);
-  border-bottom: 1px solid var(--gray-600);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.session-info h3 {
+  margin: 0;
 }
 
 .session-info p {
-  font-size: 13px;
-  margin: 0;
-  color: var(--gray-400);
+  font-size: var(--fs-md);
+  margin: var(--spacing-xs) 0 0 0;
+  color: var(--text-muted);
 }
 
+.header-side {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--spacing-xs);
+  flex-shrink: 0;
+}
+
+/*
+ * Save state. Every field commits on blur, so the only way to tell a pending
+ * edit from a stored one is this line plus the field border above.
+ */
+.save-status {
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+}
+
+.save-status.pending {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.save-status.saving {
+  color: var(--text-muted);
+}
+
+.save-status.saved {
+  color: var(--success-color);
+}
+
+/* Reset is destructive and rare, so it reads as the quietest control here. */
 .reset-button {
-  min-width: 125px;
-  padding: 5px 15px;
-  align-items: center;
-  justify-content: center;
+  height: var(--control-h-sm);
+  padding: 0 var(--spacing-sm);
   cursor: pointer;
-  background: var(--primary-lite);
-  color: white;
-  border-radius: var(--radius-md);
-  transition: all var(--transition-base);
-  box-shadow: var(--shadow-sm);
-  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-sm);
+  transition: all var(--transition-fast);
 }
 
 .reset-button:hover {
-  background: var(--primary-dark);
-  box-shadow: var(--shadow-md);
-  transform: translateY(-2px);
+  color: var(--text-primary);
+  background: var(--primary-light);
+}
+
+.reset-button.confirming {
+  background: var(--error-bg);
+  border-color: var(--error-color);
+  color: var(--error-color);
 }
 
 .providers-warning {
-  font-size: 12px;
+  font-size: var(--fs-sm);
+  font-weight: 400;
   color: var(--warning-color);
 }

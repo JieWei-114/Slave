@@ -4,27 +4,43 @@
   height: 100%;
   transition: all var(--transition-base);
   background: var(--primary-dark);
-  border-radius: 0 0 12px 12px;
-  padding: 0px 15px;
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+  padding: 0 var(--spacing-md);
+}
+
+/* Off-screen but still read out, for a field whose only visible label is its
+   placeholder. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 .web-search-controls {
   display: flex;
-  gap: var(--spacing-xs);
-  margin: 10px 0px;
+  gap: var(--spacing-sm);
+  align-items: center;
+  margin: var(--spacing-sm) 0;
 }
 
 .web-search-controls input {
   width: 100%;
-  padding: 10px;
-  border-radius: 10px;
-  border: none;
-  background: var(--primary-lite);
-  color: white;
+  height: var(--control-h);
+  padding: 0 var(--spacing-md);
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-color);
+  background: var(--secondary-dark);
+  color: var(--text-primary);
 }
 
-.web-search-status {
-  color: var(--gray-500);
+.web-search-controls input::placeholder {
+  color: var(--text-muted);
 }
 
 .result-list {
@@ -33,81 +49,144 @@
   flex-direction: column;
   overflow-y: auto;
   background-color: var(--primary-dark);
-  padding: 0px 10px 10px 0px;
+  padding: 0 var(--spacing-sm) var(--spacing-sm) 0;
 }
 
 .result {
-  padding: 15px;
+  padding: var(--spacing-md);
   background: var(--primary-lite);
-  border-radius: 10px;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-mg);
 }
 
 .result:not(:last-of-type) {
-  margin-bottom: 10px;
+  margin-bottom: var(--spacing-sm);
 }
 
 .result b {
-  font-size: 13px;
+  font-size: var(--fs-md);
 }
 
 .result p {
-  font-size: 12px;
-  color: var(--gray-300);
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
 }
 
 .result button {
+  height: var(--control-h-sm);
   background: var(--primary-dark);
-  color: white;
-  font-size: 12px;
-  padding: 6px 10px;
-  border-radius: 8px;
+  color: var(--text-primary);
+  font-size: var(--fs-sm);
+  padding: 0 var(--spacing-md);
+  border-radius: var(--radius-md);
   cursor: pointer;
-  transition: all 0.2s ease;
+  transition: background var(--transition-fast);
 }
 
 .result button:hover {
   background: var(--primary-light);
-  color: var(--gray-300);
-  transform: translateY(-2px);
-  box-shadow: var(--shadow-sm);
+}
+
+/* Loading */
+.loading-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-sm);
+}
+
+.loading-label {
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+}
+
+.result-skeleton {
+  height: 72px;
+  border-radius: var(--radius-lg);
+  background: var(--primary-light);
+  animation: web-skeleton-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes web-skeleton-pulse {
+  0%,
+  100% {
+    opacity: 0.5;
+  }
+  50% {
+    opacity: 1;
+  }
 }
 
 .empty-state {
   display: flex;
   align-items: center;
   justify-content: center;
-  color: white;
   margin: auto;
+  padding: var(--spacing-lg);
+  text-align: center;
 }
 
+.web-search-status {
+  color: var(--text-secondary);
+}
+
+.web-search-status b {
+  display: block;
+  color: var(--text-primary);
+  font-size: var(--fs-base);
+}
+
+.web-search-status p {
+  margin: var(--spacing-xs) 0 0;
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+}
+
+/*
+ * One quota per row. Side by side, the two items shared a line narrower than
+ * their own text in this panel, so "(no renewal)" wrapped onto a second line
+ * under the wrong number.
+ */
 .quota-info {
   display: flex;
-  gap: 20px;
-  padding: 10px;
-  background: var(--primary-lite);
-  border-radius: 10px;
-  margin: 10px 0px;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+  padding: var(--spacing-sm) var(--spacing-md);
+  background: var(--primary-dark);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  margin: var(--spacing-sm) 0;
 }
 
 .quota-item {
   display: flex;
-  gap: 6px;
-  align-items: center;
-  font-size: 12px;
+  gap: var(--spacing-xs);
+  align-items: baseline;
+  font-size: var(--fs-sm);
+  white-space: nowrap;
 }
 
+/* The note is the least important part of the row and the first thing that
+   should give up space. */
+.quota-item .quota-note {
+  margin-left: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* --primary-lite is the lightest ground in the app, so these three all need to
+   come from the AA-on-every-ground text tiers rather than the gray ramp. */
 .quota-label {
-  color: var(--gray-500);
+  color: var(--text-secondary);
   font-weight: 500;
 }
 
 .quota-value {
-  color: var(--gray-100);
+  color: var(--text-primary);
   font-weight: 600;
 }
 
 .quota-note {
-  color: var(--gray-600);
-  font-size: 11px;
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
 }

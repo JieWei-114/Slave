@@ -1,7 +1,6 @@
 import asyncio
 import json
 import logging
-import re
 import uuid
 from datetime import datetime
 
@@ -790,7 +789,11 @@ async def _build_memory_context(session_id: str, query: str | list, limits: dict
         # can't bridge broad questions ("what do you know about me?") and
         # short facts ("male") — real cosine is ~0.15-0.3, below any sane
         # threshold. Only fall back to semantic search on large corpora.
-        all_memories = await asyncio.to_thread(list_enabled_memories, session_id)
+        # One past the threshold is enough to answer "is this corpus small?"
+        # without reading a large collection just to discard it.
+        all_memories = await asyncio.to_thread(
+            list_enabled_memories, session_id, SMALL_MEMORY_CORPUS_LIMIT + 1
+        )
         if len(all_memories) <= SMALL_MEMORY_CORPUS_LIMIT:
             important_memories = all_memories
             memory_hits = []
@@ -1103,47 +1106,6 @@ def _build_answer_prompt_with_reasoning(final_prompt: str, reasoning_text: str) 
     )
 
 
-def rewrite_for_verification(
-    answer: str,
-    guard_eval: dict,
-    uncertainty_flags: list[dict],
-) -> str:
-    """
-    Apply system-level verifications to assistant response.
-
-    - If HIGH factual risk: refuse with safe response
-    - If MED/LOW risk: downgrade confident language
-    - Otherwise: return as-is
-    """
-    if not answer:
-        return answer
-
-    risk = guard_eval.get('risk', 'NONE') if guard_eval else 'NONE'
-    has_uncertainty = bool(uncertainty_flags)
-
-    if risk == 'HIGH':
-        return (
-            "I can't reliably confirm this with available sources. "
-            'Please provide more information or enable web search.'
-        )
-
-    if risk in {'MED', 'LOW'} or has_uncertainty:
-        disclaimer = "I may be missing verification for some details. Here's my best effort:\n\n"
-
-        toned = answer
-        replacements = {
-            r'\bdefinitely\b': 'likely',
-            r'\bclearly\b': 'seems',
-            r'\bwill\b': 'may',
-        }
-        for pattern, repl in replacements.items():
-            toned = re.sub(pattern, repl, toned, flags=re.IGNORECASE)
-
-        return disclaimer + toned
-
-    return answer
-
-
 async def stream_chat_reply(
     session_id: str,
     content: str,
@@ -1449,7 +1411,6 @@ async def stream_chat_reply(
 
     unverified = validate_entities(
         answer=assistant_answer,
-        context_blocks=context_meta.get('context_blocks', []),
         factual_blocks=factual_blocks,  # FACTUAL SOURCES ONLY
     )
 
@@ -1463,6 +1424,11 @@ async def stream_chat_reply(
 
     for entity in unverified[:3]:  # Log top 3
         reasoning_tracker.log_uncertainty(f'Unverified: {entity}')
+
+    # Kept so the metadata can report where confidence started, before any cap.
+    # `overall_confidence` is capped in place below and every later reader sees
+    # the capped value, so the cap must never be applied a second time.
+    confidence_before_guard = overall_confidence
 
     guard_eval = assess_factual_guard(unverified)
     if guard_eval['risk'] != 'NONE':
@@ -1566,8 +1532,8 @@ async def stream_chat_reply(
             'sources_used': list(sources.keys()),
             'loaded_sources': loaded_sources,
             'has_factual_content': any(s in sources for s in ['file', 'memory', 'web']),
-            'confidence_initial': overall_confidence,
-            'confidence_final': overall_confidence * guard_eval.get('cap', 1.0),
+            'confidence_initial': confidence_before_guard,
+            'confidence_final': overall_confidence,
             # Verification results for frontend display
             'factual_guard': {
                 'risk': guard_eval.get('risk', 'NONE'),
@@ -1646,8 +1612,8 @@ async def stream_chat_reply(
                 'source_relevance': context_meta.get('source_relevance', {}),
                 'loaded_sources': loaded_sources,
                 'reasoning_veto': reasoning_veto,
-                'confidence_initial': overall_confidence,
-                'confidence_final': overall_confidence * guard_eval.get('cap', 1.0),
+                'confidence_initial': confidence_before_guard,
+                'confidence_final': overall_confidence,
                 # Verification details for context indicator
                 'factual_guard': {
                     'risk': guard_eval.get('risk', 'NONE'),

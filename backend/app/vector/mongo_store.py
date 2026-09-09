@@ -16,6 +16,12 @@ from app.vector.base import VectorStore
 # Cap on candidate docs scanned per semantic-history search (cosine in Python)
 HISTORY_SEARCH_CANDIDATE_CAP = 1000
 
+# Cap on candidate memory docs scanned per semantic-memory search. This bounds
+# the cosine scan, so it has to be much larger than the number of results the
+# caller wants: `limit` is how many memories come back, this is how many are
+# eligible to be considered at all.
+MEMORY_SEARCH_CANDIDATE_CAP = 2000
+
 logger = logging.getLogger(__name__)
 
 
@@ -43,7 +49,14 @@ class MongoVectorStore(VectorStore):
         if filter and filter.get('session_id'):
             query['session_id'] = filter['session_id']
 
-        cursor = synthesized_memory_collection.find(query).limit(limit)
+        # The candidate cap bounds the scan; `limit` selects from the scored set
+        # afterwards. Capping with `limit` here would hand Mongo's natural
+        # (insertion) order to cosine and hide every later memory from search.
+        cursor = (
+            synthesized_memory_collection.find(query)
+            .sort('created_at', -1)
+            .limit(MEMORY_SEARCH_CANDIDATE_CAP)
+        )
 
         results = []
         for doc in cursor:
@@ -54,7 +67,8 @@ class MongoVectorStore(VectorStore):
                 )
             except Exception:
                 continue
-        return results
+        results.sort(key=lambda r: r['score'], reverse=True)
+        return results[:limit]
 
     def delete(self, id: str) -> None:
         # No-op: the Mongo doc (with its embedding) is deleted by memory_service

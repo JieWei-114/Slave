@@ -1,4 +1,21 @@
-<div class="layout">
+<div class="layout" [class.sidebar-hidden]="sidebarCollapsed">
+  <!--
+    When the sidebar is collapsed it is gone entirely, so the way back lives in
+    the header band of whatever region is showing rather than in a rail that
+    would otherwise be empty.
+  -->
+  <button
+    type="button"
+    class="sidebar-restore"
+    *ngIf="sidebarCollapsed"
+    (click)="toggleSidebar()"
+    aria-label="Show sidebar"
+    aria-expanded="false"
+    title="Show sidebar"
+  >
+    Menu
+  </button>
+
   <app-sidebar
     class="sidebar"
     [class.collapsed]="sidebarCollapsed"

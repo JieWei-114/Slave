@@ -29,8 +29,11 @@ def get_memories(
     session_id: str = Query(...),
 ):
     """
-    List all enabled memories for a session, with id, content, created_at, source
+    List every memory for a session, with id, content, created_at, source.
 
+    Disabled memories are included and carry `enabled: false`: this backs the
+    management UI, which has to show a disabled memory for it to be re-enabled.
+    Context building uses list_enabled_memories instead.
     """
     try:
         if not session_id:

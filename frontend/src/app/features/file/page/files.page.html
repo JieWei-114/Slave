@@ -13,22 +13,39 @@
           accept=".txt,.md,.json,.csv,.log,.html,.css,.ts,.js,.py,.yaml,.yml,.pdf,.doc,.docx,text/*,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
           (change)="onFileSelected($event)"
           [disabled]="fileStore.uploading()"
+          aria-label="Choose a file to attach"
         />
 
         <app-button
-          *ngIf="true"
           class="btn-upload"
           title="Upload file"
           (click)="fileInput.click()"
           [disabled]="fileStore.uploading()"
         >
-          +
+          Add file
         </app-button>
-
-        <span class="status" *ngIf="fileStore.uploading()">Uploading...</span>
-        <span class="error" *ngIf="fileError()">{{ fileError() }}</span>
       </div>
     </div>
+
+    <!-- Upload progress. The transfer reports no byte counts, so the bar is
+         indeterminate and the filename carries the detail. -->
+    <div class="upload-status" *ngIf="fileStore.uploading()" role="status" aria-live="polite">
+      <span class="upload-label">Uploading {{ uploadingFileName() || 'file' }}…</span>
+      <div
+        class="upload-bar"
+        role="progressbar"
+        aria-label="Upload in progress"
+        aria-valuetext="Upload in progress"
+      >
+        <div class="upload-bar-fill"></div>
+      </div>
+    </div>
+
+    <app-error-banner
+      [message]="fileError()"
+      [dismissible]="true"
+      (dismiss)="fileError.set('')"
+    />
   </div>
 
   <div class="files-list" *ngIf="fileStore.files().length; else empty">
@@ -37,14 +54,24 @@
         <div class="file-name">{{ f.filename }}</div>
         <div class="file-meta">{{ f.file_type }} • {{ f.size_chars }} chars</div>
       </div>
-      <button class="btn-delete" (click)="deleteFile(f.id)">🗑</button>
+      <button
+        class="btn-delete"
+        [class.confirming]="confirmingDeleteId === f.id"
+        (click)="requestDelete(f.id)"
+        [attr.aria-label]="'Remove ' + f.filename"
+        [title]="confirmingDeleteId === f.id ? 'Click again to confirm removal' : 'Remove file'"
+      >
+        {{ confirmingDeleteId === f.id ? 'Confirm remove' : 'Remove' }}
+      </button>
     </div>
   </div>
 
   <ng-template #empty>
-    <div class="empty-state">
-      <h3>No files yet</h3>
-      <p>Attach a file to use it in context</p>
+    <div class="files-list">
+      <div class="empty-state">
+        <h3>No files yet</h3>
+        <p>Attach a file to use it in context</p>
+      </div>
     </div>
   </ng-template>
 </div>

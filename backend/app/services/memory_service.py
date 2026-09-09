@@ -169,25 +169,6 @@ def set_memory_enabled(memory_id: str, enabled: bool):
         logger.warning(f'Failed to update vector enabled flag for {vector_id}: {e}')
 
 
-def list_enabled_memories(chat_sessionId: str):
-    """
-    Get only enabled memories for a session.
-
-    Excludes disabled memories.
-    Used for context selection in chat responses.
-
-    """
-    cursor = synthesized_memory_collection.find(
-        {
-            'session_id': chat_sessionId,
-            'is_deprecated': {'$ne': True},
-            '$or': [{'enabled': True}, {'enabled': {'$exists': False}}],
-        }
-    ).sort('created_at', 1)
-
-    return [serialize_memory(doc) for doc in cursor]
-
-
 def list_memories_by_category(chat_sessionId: str, category: str):
     """
     Get enabled memories for a session filtered by category.
@@ -205,7 +186,7 @@ def list_memories_by_category(chat_sessionId: str, category: str):
     return [serialize_memory(doc) for doc in cursor]
 
 
-def list_enabled_memories(chat_sessionId: str, limit: int = 50):
+def list_enabled_memories(chat_sessionId: str, limit: int | None = None):
     """
     All enabled memories for a session, newest first.
 
@@ -214,18 +195,19 @@ def list_enabled_memories(chat_sessionId: str, limit: int = 50):
     "what do you know about me?" score only ~0.15-0.3 cosine against short
     facts ("male", "25 years old"), so any threshold drops them.
 
+    `limit` is the caller's decision because the two callers need different
+    things: the context builder only has to tell a small corpus from a large
+    one, while compression has to fold in every memory it is about to disable.
     """
-    cursor = (
-        synthesized_memory_collection.find(
-            {
-                'session_id': chat_sessionId,
-                'is_deprecated': {'$ne': True},
-                '$or': [{'enabled': True}, {'enabled': {'$exists': False}}],
-            }
-        )
-        .sort('created_at', -1)
-        .limit(limit)
-    )
+    cursor = synthesized_memory_collection.find(
+        {
+            'session_id': chat_sessionId,
+            'is_deprecated': {'$ne': True},
+            '$or': [{'enabled': True}, {'enabled': {'$exists': False}}],
+        }
+    ).sort('created_at', -1)
+    if limit is not None:
+        cursor = cursor.limit(limit)
     return [serialize_memory(doc) for doc in cursor]
 
 

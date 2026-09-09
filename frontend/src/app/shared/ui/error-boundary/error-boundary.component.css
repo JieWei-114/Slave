@@ -1,25 +1,31 @@
 .error-overlay {
   position: fixed;
-  top: 0;
-  left: 0;
-  width: 100vw;
-  height: 100vh;
+  inset: 0;
+  /* A scrim, not just a blur: the page behind a modal has to read as inert */
   background: rgba(0, 0, 0, 0.7);
   backdrop-filter: blur(4px);
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 9999;
+  padding: var(--spacing-md);
+  z-index: var(--z-modal);
 }
 
+/*
+ * Fluid width with a cap: a fixed 400px floor overflows any phone, so the
+ * dialog tracks the viewport and stops growing at a readable measure.
+ */
 .error-boundary {
-  width: 30%;
-  min-width: 400px;
+  width: 100%;
+  max-width: 480px;
+  max-height: calc(100vh - 2 * var(--spacing-md));
+  overflow-y: auto;
   padding: var(--spacing-xl);
   text-align: center;
-  background: linear-gradient(135deg, #5f5f5f 0%, #141414 100%);
+  background: var(--primary-dark);
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
-  box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.5);
+  box-shadow: var(--shadow-lg);
   animation: modalPop 0.3s ease-out;
 }
 
@@ -35,48 +41,82 @@
 }
 
 .error-icon {
-  color: var(--error-color);
-  font-size: 48px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--control-h-lg);
+  height: var(--control-h-lg);
   margin-bottom: var(--spacing-md);
+  border-radius: 50%;
+  background: var(--error-bg);
+  color: var(--error-color);
+  font-size: var(--fs-2xl);
+  font-weight: 700;
 }
 
 .error-title {
-  color: white;
-  font-size: 20px;
+  color: var(--text-primary);
+  font-size: var(--fs-xl);
   font-weight: 600;
   margin: 0 0 var(--spacing-sm) 0;
 }
 
 .error-message {
-  color: white;
-  font-size: 14px;
+  color: var(--text-secondary);
+  font-size: var(--fs-base);
   margin: 0 0 var(--spacing-lg) 0;
   line-height: 1.5;
+  overflow-wrap: break-word;
 }
 
-.retry-button,
-.close-button {
-  padding: 10px 24px;
-  background: var(--primary-light);
-  color: white;
+.button-group {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--spacing-sm);
+}
+
+/*
+ * Recovery and dismissal are opposite outcomes, so they do not share a look:
+ * "Try Again" is the filled, taller primary action; "Dismiss" is an outlined
+ * secondary one.
+ */
+.retry-button {
+  min-height: var(--control-h-lg);
+  padding: 0 var(--spacing-lg);
+  background: var(--accent-color);
+  color: var(--on-accent);
   border: none;
   border-radius: var(--radius-md);
-  font-size: 14px;
-  font-weight: 600;
+  font-size: var(--fs-base);
+  font-weight: 700;
   cursor: pointer;
-  transition: all var(--transition-base);
-  box-shadow: var(--shadow-sm);
-  margin-left: 5px;
+  transition:
+    background var(--transition-fast),
+    box-shadow var(--transition-fast);
+  box-shadow: var(--shadow-mg);
 }
 
-.retry-button:hover,
+.retry-button:hover {
+  background: var(--text-secondary);
+}
+
+.close-button {
+  min-height: var(--control-h);
+  padding: 0 var(--spacing-lg);
+  background: transparent;
+  color: var(--text-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  font-size: var(--fs-base);
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background var(--transition-fast),
+    color var(--transition-fast);
+}
+
 .close-button:hover {
-  background: var(--primary-dark);
-  box-shadow: var(--shadow-md);
-  transform: translateY(-2px);
-}
-
-.retry-button,
-.close-button:active {
-  transform: translateY(0);
+  background: var(--primary-lite);
+  color: var(--text-primary);
 }

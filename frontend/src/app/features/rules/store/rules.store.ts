@@ -45,27 +45,8 @@ export class RulesStore {
     return sessionId ? (this.sessionSaved()[sessionId] ?? false) : false;
   });
 
-  readonly searxngEnabled = computed(() => this.rules()?.searxng ?? false);
-  readonly duckduckgoEnabled = computed(() => this.rules()?.duckduckgo ?? false);
-  readonly tavilyEnabled = computed(() => this.rules()?.tavily ?? false);
-  readonly serperEnabled = computed(() => this.rules()?.serper ?? false);
-  readonly tavilyExtractEnabled = computed(() => this.rules()?.tavilyExtract ?? false);
-  readonly localExtractEnabled = computed(() => this.rules()?.localExtract ?? false);
-  readonly advanceSearchEnabled = computed(() => this.rules()?.advanceSearch ?? false);
-  readonly advanceExtractEnabled = computed(() => this.rules()?.advanceExtract ?? false);
 
-  // Effective rules for individual providers
-  readonly effectiveSearchEnabled = computed(() => ({
-    searxng: this.rules()?.searxng ?? false,
-    duckduckgo: this.rules()?.duckduckgo ?? false,
-    tavily: this.rules()?.tavily ?? false,
-    serper: this.rules()?.serper ?? false,
-  }));
 
-  readonly effectiveExtractEnabled = computed(() => ({
-    tavily: this.rules()?.tavilyExtract ?? false,
-    local: this.rules()?.localExtract ?? false,
-  }));
 
   /**
    * Set the current session context
@@ -256,23 +237,6 @@ export class RulesStore {
     });
   }
 
-  /**
-   * Clear cached session rules
-   */
-
-  clearSessionRules(sessionId: string): void {
-    const rules = { ...this.sessionRules() };
-    delete rules[sessionId];
-    this.sessionRules.set(rules);
-
-    const loading = { ...this.sessionLoading() };
-    delete loading[sessionId];
-    this.sessionLoading.set(loading);
-
-    const errors = { ...this.sessionError() };
-    delete errors[sessionId];
-    this.sessionError.set(errors);
-  }
 
   /**
    * Reset current session rules to defaults

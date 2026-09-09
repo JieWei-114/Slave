@@ -1,5 +1,5 @@
 import { CommonModule } from '@angular/common';
-import { Component, inject, output, OnInit, effect, signal } from '@angular/core';
+import { Component, inject, output, OnInit, effect, signal, computed } from '@angular/core';
 import { RulesStore } from '../store/rules.store';
 import { ChatStore } from '../../chat/store/chat.store';
 import {
@@ -27,6 +27,55 @@ export class RulesPanelComponent implements OnInit {
   enabledExtractionMethods = signal<string[]>([]);
   hasSearchEnabled = signal<boolean>(true);
   hasExtractionEnabled = signal<boolean>(true);
+
+  /**
+   * Fields the user has typed in but not yet committed. Every control on this
+   * page writes on blur or change, so without this the UI cannot distinguish a
+   * typed value from a stored one.
+   */
+  private pendingFields = signal<Set<string>>(new Set());
+
+  readonly saveState = computed<'pending' | 'saving' | 'saved' | 'idle'>(() => {
+    if (this.pendingFields().size > 0) return 'pending';
+    if (this.rulesStore.loading() && this.rulesStore.rules()) return 'saving';
+    if (this.rulesStore.saved()) return 'saved';
+    return 'idle';
+  });
+
+  readonly saveStateLabel = computed(() => {
+    switch (this.saveState()) {
+      case 'pending':
+        return 'Unsaved — leave the field to save';
+      case 'saving':
+        return 'Saving…';
+      case 'saved':
+        return 'All changes saved';
+      default:
+        return '';
+    }
+  });
+
+  markPending(key: string): void {
+    if (this.pendingFields().has(key)) return;
+    this.pendingFields.update((set) => new Set(set).add(key));
+  }
+
+  isPending(key: string): boolean {
+    return this.pendingFields().has(key);
+  }
+
+  private clearPending(key: string): void {
+    if (!this.pendingFields().has(key)) return;
+    this.pendingFields.update((set) => {
+      const next = new Set(set);
+      next.delete(key);
+      return next;
+    });
+  }
+
+  /** Two-click confirmation, matching the delete affordance used elsewhere */
+  confirmingReset = false;
+  private resetConfirmTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor() {
     // Watch for session changes and update rules accordingly
@@ -83,6 +132,7 @@ export class RulesPanelComponent implements OnInit {
   updateLimit(key: string, event: Event): void {
     const input = event.target as HTMLInputElement;
     const value = input.value;
+    this.clearPending(key);
 
     if (!value) {
       // Clear the limit if empty
@@ -113,6 +163,7 @@ export class RulesPanelComponent implements OnInit {
   updateCustomInstructions(event: Event): void {
     const textarea = event.target as HTMLTextAreaElement;
     const value = textarea.value.trim();
+    this.clearPending('customInstructions');
 
     if (!value) {
       this.rulesStore.updateCustomInstructions('');
@@ -126,10 +177,17 @@ export class RulesPanelComponent implements OnInit {
     }
   }
 
-  // Reset to defaults
+  // Reset to defaults, behind a two-click confirmation
   resetToDefaults(): void {
-    if (confirm('Reset all rules to default values?')) {
+    if (this.resetConfirmTimer) clearTimeout(this.resetConfirmTimer);
+
+    if (this.confirmingReset) {
+      this.confirmingReset = false;
       this.rulesStore.resetToDefaults();
+      return;
     }
+
+    this.confirmingReset = true;
+    this.resetConfirmTimer = setTimeout(() => (this.confirmingReset = false), 3000);
   }
 }

@@ -1,6 +1,9 @@
 <div class="web-search">
   <div class="web-search-controls">
+    <label class="visually-hidden" for="web-search-input">Web search query</label>
     <input
+      id="web-search-input"
+      type="search"
       [ngModel]="q()"
       (ngModelChange)="q.set($event)"
       placeholder="Search the web..."
@@ -13,15 +16,38 @@
     </div>
   </div>
 
+  <app-error-banner [message]="error()" [dismissible]="true" (dismiss)="error.set('')" />
+
   <div class="result-list">
-    <div class="result" *ngFor="let r of results()">
-      <b>{{ r.title }}</b>
-      <p>{{ r.snippet }}</p>
-      <button (click)="insert(r)">Insert into chat</button>
+    <!-- Loading placeholders, so a slow search is visible in the results area -->
+    <div class="loading-list" *ngIf="loading()" role="status" aria-live="polite">
+      <span class="loading-label">Searching the web…</span>
+      <div class="result-skeleton" *ngFor="let row of skeletonRows"></div>
     </div>
-    <div class="empty-state">
-      <div class="web-search-status" *ngIf="!loading() && !results().length">No results yet</div>
-    </div>
+
+    <ng-container *ngIf="!loading()">
+      <div class="result" *ngFor="let r of results()">
+        <b>{{ r.title }}</b>
+        <p>{{ r.snippet }}</p>
+        <button (click)="insert(r)">Insert into chat</button>
+      </div>
+
+      <!-- A finished search that matched nothing -->
+      <div class="empty-state" *ngIf="!results().length && searchedQuery()">
+        <div class="web-search-status">
+          <b>No results for “{{ searchedQuery() }}”</b>
+          <p>Try different wording, or enable more providers in Rules &amp; Settings.</p>
+        </div>
+      </div>
+
+      <!-- Nothing searched yet -->
+      <div class="empty-state" *ngIf="!results().length && !searchedQuery()">
+        <div class="web-search-status">
+          <b>Search the web</b>
+          <p>Enter a query above to look things up and insert results into the chat.</p>
+        </div>
+      </div>
+    </ng-container>
   </div>
 
   <div class="quota-info" *ngIf="quotas()">

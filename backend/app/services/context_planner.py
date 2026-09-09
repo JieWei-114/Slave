@@ -15,6 +15,7 @@ plan is returned that approximates the pre-planner behavior.
 
 import json
 import logging
+import re
 from typing import Optional
 
 from app.config.settings import settings
@@ -64,6 +65,28 @@ Rules:
 - memory_query: a semantic retrieval phrase for the user's long-term memory (preferences, facts about them), or null if irrelevant.
 - relevant_files: subset of UPLOADED FILES actually relevant to the message. [] if none are relevant.
 - needs_vision: true only if answering requires looking at an image."""
+
+
+# A question about the user is the one case where skipping memory is never the
+# right answer: the fact is either stored or it is not, and web search cannot
+# supply it. The planner is asked to set memory_query for these (and the prompt
+# gives a worked example), but a small local model reliably answers null — the
+# models this app is built to run are exactly the ones that cannot be trusted
+# with the decision. This pattern is a floor under the planner, never a veto:
+# it only ever adds memory retrieval to a plan.
+_SELF_REFERENCE = re.compile(
+    r"""\b(
+        my | mine | myself | i'm | i \s+ am | i \s+ like | i \s+ prefer |
+        i \s+ told | i \s+ said | about \s+ me | know \s+ about \s+ me |
+        do \s+ i | am \s+ i | have \s+ i | did \s+ i | was \s+ i
+    )\b""",
+    re.IGNORECASE | re.VERBOSE,
+)
+
+
+def needs_memory_lookup(user_message: str) -> bool:
+    """Whether the message refers to the user, and so must consult memory."""
+    return bool(_SELF_REFERENCE.search(user_message or ''))
 
 
 def build_fallback_plan(user_message: str, attachments_meta: list[dict]) -> dict:
@@ -159,6 +182,9 @@ async def plan_context(
 
         history_query = _clean_query(parsed.get('history_query'))
         memory_query = _clean_query(parsed.get('memory_query'))
+        if memory_query is None and needs_memory_lookup(user_message):
+            memory_query = user_message
+            logger.info('Planner skipped memory on a self-referential message; forcing lookup')
 
         relevant_files = parsed.get('relevant_files') or []
         if not isinstance(relevant_files, list):

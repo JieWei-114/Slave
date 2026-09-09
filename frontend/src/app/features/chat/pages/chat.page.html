@@ -2,25 +2,65 @@
   <div class="chat-header">
     <div class="header-left">
       <div class="custom-select-container">
-        <div class="selected-value" (click)="toggleDropdown($event)">
-          {{ store.currentModel().name }}
-          <span class="arrow" [class.open]="isDropdownOpen">▼</span>
-        </div>
+        <!--
+          Select-only combobox (ARIA 1.2): the trigger owns focus and the arrow
+          keys, so the listbox itself never needs to be focusable.
+        -->
+        <button
+          type="button"
+          class="popup-trigger selected-value"
+          role="combobox"
+          aria-haspopup="listbox"
+          aria-controls="model-listbox"
+          aria-label="AI model"
+          [attr.aria-expanded]="isDropdownOpen"
+          [attr.aria-activedescendant]="activeOptionId"
+          (click)="toggleDropdown($event)"
+          (keydown)="onSelectKeydown($event)"
+        >
+          <span class="selected-name">{{ store.currentModel().name }}</span>
+          <span class="popup-caret" [class.open]="isDropdownOpen" aria-hidden="true"></span>
+        </button>
 
-        <div class="custom-options-wrapper" *ngIf="isDropdownOpen">
-          <div class="custom-option" *ngFor="let model of models()" (click)="selectModel(model)">
+        <ul
+          class="popup-panel custom-options-wrapper"
+          id="model-listbox"
+          role="listbox"
+          aria-label="AI model"
+          *ngIf="isDropdownOpen"
+        >
+          <li
+            class="popup-item custom-option"
+            role="option"
+            *ngFor="let model of models(); let i = index"
+            [id]="'model-option-' + i"
+            [class.active]="i === activeModelIndex"
+            [attr.aria-selected]="model.id === store.currentModel().id"
+            (click)="selectModel(model)"
+          >
             {{ model.name }}
-          </div>
-        </div>
+          </li>
+        </ul>
       </div>
       <span class="model-description" *ngIf="store.currentModel().description">
         {{ store.currentModel().description }}
       </span>
     </div>
 
-    <span class="status" [class.loading]="store.loading()">
-      {{ store.loading() ? 'Thinking...' : 'Ready' }}
-    </span>
+    <div class="header-right">
+      <!-- Output, not a control: shown only while it has something to say. -->
+      <span class="status" role="status" *ngIf="store.loading()">Thinking…</span>
+      <app-button
+        class="btn-new-topic"
+        title="Start a new topic — the AI keeps only a brief overview of earlier discussion"
+        aria-label="Start a new topic — the AI keeps only a brief overview of earlier discussion"
+        (click)="store.startNewTopic()"
+        [disabled]="!store.canStartNewTopic()"
+        [loading]="store.newTopicLoading()"
+      >
+        New topic
+      </app-button>
+    </div>
   </div>
 
   <div class="chat-window" appAutoScroll (scroll)="onScroll($event)">
@@ -41,18 +81,31 @@
     </div>
 
     <!-- Messages -->
-    <div class="messages-container" *ngIf="store.hasMessages()">
+    <div
+      class="messages-container"
+      *ngIf="store.hasMessages()"
+      role="log"
+      aria-label="Conversation"
+      aria-live="polite"
+      aria-relevant="additions text"
+    >
       <ng-template #topicDivider>
-        <div
+        <button
+          type="button"
           class="topic-divider"
           [class.expandable]="!!store.currentSession()?.topic_summary"
+          [disabled]="!store.currentSession()?.topic_summary"
+          [attr.aria-expanded]="
+            store.currentSession()?.topic_summary ? showTopicSummary() : null
+          "
+          aria-controls="topic-summary"
           (click)="toggleTopicSummary()"
         >
-          <span class="topic-divider-line"></span>
+          <span class="topic-divider-line" aria-hidden="true"></span>
           <span class="topic-divider-text">— New topic —</span>
-          <span class="topic-divider-line"></span>
-        </div>
-        <div class="topic-summary" *ngIf="showTopicSummary()">
+          <span class="topic-divider-line" aria-hidden="true"></span>
+        </button>
+        <div class="topic-summary" id="topic-summary" *ngIf="showTopicSummary()">
           {{ store.currentSession()?.topic_summary }}
         </div>
       </ng-template>
@@ -67,6 +120,7 @@
         <app-chat-message-bubble
           [message]="msg"
           [isLastUserMessage]="isLastUserMessage(msg, i)"
+          [isStreaming]="isStreamingMessage(msg, i)"
           (editAndResend)="onEditAndResend($event.content, $event.attachment)"
         />
       </ng-container>
@@ -77,11 +131,14 @@
         [ngTemplateOutlet]="topicDivider"
       ></ng-container>
 
-      <div class="typing-indicator" *ngIf="isTyping">
-        <span class="dot"></span>
-        <span class="dot"></span>
-        <span class="dot"></span>
-        <span class="dot"></span>
+      <div class="typing-indicator" *ngIf="isTyping" role="status">
+        <span class="dots" aria-hidden="true">
+          <span class="dot"></span>
+          <span class="dot"></span>
+          <span class="dot"></span>
+          <span class="dot"></span>
+        </span>
+        <span class="typing-text">{{ pendingStatusText }}</span>
       </div>
     </div>
   </div>
@@ -90,17 +147,6 @@
 
   <div class="chat-input-wrapper">
     <div class="chat-input">
-      <app-button
-        class="btn-new-topic"
-        title="Start a new topic — the AI keeps only a brief overview of earlier discussion"
-        aria-label="Start a new topic — the AI keeps only a brief overview of earlier discussion"
-        (click)="store.startNewTopic()"
-        [disabled]="!store.canStartNewTopic()"
-        [loading]="store.newTopicLoading()"
-      >
-        ✂
-      </app-button>
-
       <div class="file-input-wrapper">
         <input
           #fileInput
@@ -118,7 +164,7 @@
           (click)="fileInput.click()"
           [disabled]="store.loading()"
         >
-          +
+          Attach
         </app-button>
 
         <app-button
@@ -128,7 +174,7 @@
           (click)="clearFile()"
           [disabled]="store.loading()"
         >
-          ✖
+          Remove
         </app-button>
       </div>
 
@@ -137,6 +183,7 @@
         appAutoFocus
         appAutoResize
         [(ngModel)]="message"
+        aria-label="Message"
         placeholder="Type your message... (Shift + Enter for new line)"
         rows="1"
         [disabled]="store.loading()"
@@ -155,10 +202,10 @@
           [attr.aria-label]="micTitle"
           [attr.aria-pressed]="isRecording()"
         >
-          {{ isTranscribing() ? '…' : isRecording() ? '■' : '🎤' }}
+          {{ isTranscribing() ? 'Transcribing' : isRecording() ? 'Stop' : 'Voice' }}
         </button>
 
-        <app-button *ngIf="store.loading()" (click)="store.stop()" title="Stop generation">
+        <app-button *ngIf="store.loading()" class="btn-stop" (click)="store.stop()" title="Stop generation">
           Stop
         </app-button>
 

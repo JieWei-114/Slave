@@ -1,22 +1,47 @@
 <div class="context-overlay" *ngIf="visible() && metadata() as meta" (click)="onClose()">
-  <div class="context-indicator" (click)="$event.stopPropagation()">
+  <div
+    #dialog
+    class="context-indicator"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="context-indicator-title"
+    tabindex="-1"
+    (click)="$event.stopPropagation()"
+    (keydown)="onKeydown($event)"
+  >
     <div class="indicator-header">
-      <h4>Response Analysis</h4>
-      <button class="close-btn" (click)="onClose()">x</button>
+      <h4 id="context-indicator-title">Response Analysis</h4>
+      <button
+        type="button"
+        class="close-btn"
+        (click)="onClose()"
+        aria-label="Close response analysis"
+        title="Close"
+      >
+        Close
+      </button>
     </div>
 
     <div class="metadata-section">
       <!-- SOURCE STATUS SECTION -->
       <div class="collapsible-section" *ngIf="buildLoadedSources(meta) as sources">
-        <button class="section-toggle" (click)="toggleSection('sources')">
-          <span class="toggle-icon" [class.expanded]="isSectionExpanded('sources')">▶</span>
+        <button
+          type="button"
+          class="section-toggle"
+          (click)="toggleSection('sources')"
+          [attr.aria-expanded]="isSectionExpanded('sources')"
+          aria-controls="ctx-section-sources"
+        >
+          <span class="toggle-state" aria-hidden="true">{{
+            isSectionExpanded('sources') ? 'Hide' : 'Show'
+          }}</span>
           <span class="section-title">Source Status</span>
           <span class="section-subtitle">
             {{ meta?.has_factual_content ? 'Factual sources used' : 'Contextual only' }}
           </span>
         </button>
 
-        <div class="section-content" *ngIf="isSectionExpanded('sources')">
+        <div class="section-content" id="ctx-section-sources" *ngIf="isSectionExpanded('sources')">
           <div class="source-grid">
             <!-- FILE STATUS -->
             <div class="source-item" *ngIf="sources.file as fileStatus">
@@ -68,60 +93,62 @@
 
       <!-- REASONING CHAIN SECTION -->
       <div class="collapsible-section">
-        <button class="section-toggle" (click)="toggleSection('reasoning')">
-          <span class="toggle-icon" [class.expanded]="isSectionExpanded('reasoning')">▶</span>
+        <button
+          type="button"
+          class="section-toggle"
+          (click)="toggleSection('reasoning')"
+          [attr.aria-expanded]="isSectionExpanded('reasoning')"
+          aria-controls="ctx-section-reasoning"
+        >
+          <span class="toggle-state" aria-hidden="true">{{
+            isSectionExpanded('reasoning') ? 'Hide' : 'Show'
+          }}</span>
           <span class="section-title">Reasoning Chain</span>
           <span class="section-subtitle" *ngIf="meta.reasoning_chain as chain">
-            {{ chain.steps_count }} steps • {{ chain.sources_used?.join(', ') || 'no sources' }}
+            {{ chain.steps_count }} steps, {{ chain.sources_used?.join(', ') || 'no sources' }}
           </span>
         </button>
 
         <div
           class="section-content"
+          id="ctx-section-reasoning"
           *ngIf="isSectionExpanded('reasoning') && meta.reasoning_chain as chain"
         >
-          <div class="chain-grid">
-            <div class="chain-item" *ngFor="let step of chain.step_details">
-              <div>
-                <span class="step-badge">{{ step.step }}</span>
-              </div>
-              <div class="step-details">
-                <div class="step-action">{{ step.action | uppercase }}</div>
-                <div class="step-source">{{ step.source }}</div>
-                <div
-                  class="step-confidence"
-                  [style.color]="
-                    step.confidence >= 0.8
-                      ? '#28a745'
-                      : step.confidence >= 0.6
-                        ? '#ffc107'
-                        : '#dc3545'
-                  "
-                >
-                  {{ (step.confidence * 100).toFixed(0) }}% confident
-                </div>
-              </div>
-            </div>
-          </div>
+          <!-- A chain is a sequence, so it reads top to bottom: one row per
+               step, each wide enough for its own name. -->
+          <ol class="chain-list">
+            <li class="chain-item" *ngFor="let step of chain.step_details">
+              <span class="step-badge">{{ step.step }}</span>
+              <span class="step-action">{{ step.action }}</span>
+              <span class="step-source">{{ step.source }}</span>
+              <span class="step-confidence" [class]="'band-' + confidenceBand(step.confidence)">
+                {{ (step.confidence * 100).toFixed(0) }}%
+              </span>
+            </li>
+          </ol>
         </div>
       </div>
 
       <!-- REASONING VETO SECTION -->
       <div class="collapsible-section" *ngIf="meta.reasoning_veto as veto">
         <button
+          type="button"
           class="section-toggle"
           (click)="toggleSection('veto')"
-          [class]="'veto-' + getVetoClass(veto.level)"
+          [attr.aria-expanded]="isSectionExpanded('veto')"
+          aria-controls="ctx-section-veto"
         >
-          <span class="toggle-icon" [class.expanded]="isSectionExpanded('veto')">▶</span>
+          <span class="toggle-state" aria-hidden="true">{{
+            isSectionExpanded('veto') ? 'Hide' : 'Show'
+          }}</span>
           <span class="section-title">Reasoning Veto</span>
           <span class="veto-badge" [class]="getVetoClass(veto.level)">{{
             getVetoLevel(veto.level)
           }}</span>
         </button>
 
-        <div class="section-content" *ngIf="isSectionExpanded('veto')">
-          <div class="veto-info" [class]="'risk-' + getVetoClass(veto.level)">
+        <div class="section-content" id="ctx-section-veto" *ngIf="isSectionExpanded('veto')">
+          <div class="veto-info">
             <div class="veto-reason">{{ veto.reason }}</div>
             <div class="veto-signals" *ngIf="veto.signals?.length">
               <strong>Detected Signals :</strong>
@@ -145,24 +172,28 @@
       <!-- FACTUAL GUARD SECTION -->
       <div class="collapsible-section" *ngIf="meta.factual_guard as guard">
         <button
+          type="button"
           class="section-toggle"
           (click)="toggleSection('guard')"
-          [class]="'guard-' + getRiskClass(guard.risk)"
+          [attr.aria-expanded]="isSectionExpanded('guard')"
+          aria-controls="ctx-section-guard"
         >
-          <span class="toggle-icon" [class.expanded]="isSectionExpanded('guard')">▶</span>
+          <span class="toggle-state" aria-hidden="true">{{
+            isSectionExpanded('guard') ? 'Hide' : 'Show'
+          }}</span>
           <span class="section-title">Factual Guard</span>
-          <span class="risk-badge" [class]="getRiskClass(guard.risk)"
-            >Risk Level: <strong>{{ getRiskLevel(guard.risk) }}</strong></span
-          >
+          <span class="risk-badge" [class]="getRiskClass(guard.risk)">{{
+            getRiskLevel(guard.risk)
+          }}</span>
         </button>
 
-        <div class="section-content" *ngIf="isSectionExpanded('guard')">
-          <div class="guard-info" [class]="'risk-' + getRiskClass(guard.risk)">
+        <div class="section-content" id="ctx-section-guard" *ngIf="isSectionExpanded('guard')">
+          <div class="guard-info">
             <div class="unverified-entities" *ngIf="guard.unverified_entities?.length">
               <strong>Unverified Entities :</strong>
               <ul class="entity-list">
                 <li *ngFor="let entity of guard.unverified_entities">
-                  <span class="entity-name"><strong>• </strong>{{ entity }}</span>
+                  <span class="entity-name">{{ entity }}</span>
                   <span class="entity-status">not found in sources</span>
                 </li>
               </ul>
@@ -175,18 +206,30 @@
         </div>
       </div>
 
-      <!-- UNCERTAINTY FLAGS SECTION (NEW) -->
+      <!-- UNCERTAINTY FLAGS SECTION -->
       <div
         class="collapsible-section"
         *ngIf="meta.uncertainty_flags && meta.uncertainty_flags.length > 0"
       >
-        <button class="section-toggle" (click)="toggleSection('uncertainties')">
-          <span class="toggle-icon" [class.expanded]="isSectionExpanded('uncertainties')">▶</span>
+        <button
+          type="button"
+          class="section-toggle"
+          (click)="toggleSection('uncertainties')"
+          [attr.aria-expanded]="isSectionExpanded('uncertainties')"
+          aria-controls="ctx-section-uncertainties"
+        >
+          <span class="toggle-state" aria-hidden="true">{{
+            isSectionExpanded('uncertainties') ? 'Hide' : 'Show'
+          }}</span>
           <span class="section-title">Uncertainty Flags</span>
           <span class="flag-count">{{ meta.uncertainty_flags.length }}</span>
         </button>
 
-        <div class="section-content" *ngIf="isSectionExpanded('uncertainties')">
+        <div
+          class="section-content"
+          id="ctx-section-uncertainties"
+          *ngIf="isSectionExpanded('uncertainties')"
+        >
           <div class="uncertainty-list">
             <div
               class="uncertainty-item"
@@ -200,19 +243,22 @@
               </div>
 
               <div class="flag-details">
-                <div class="flag-aspect" *ngIf="flag.aspect">
-                  <strong>Aspect :</strong> {{ flag.aspect }}
-                </div>
 
                 <div class="flag-confidence" *ngIf="flag.confidence !== undefined">
                   <strong>Confidence :</strong>
-                  <div class="confidence-bar-small">
+                  <div
+                    class="confidence-bar-small"
+                    role="progressbar"
+                    aria-label="Confidence"
+                    aria-valuemin="0"
+                    aria-valuemax="100"
+                    [attr.aria-valuenow]="confidencePercent(flag.confidence)"
+                    [attr.aria-valuetext]="confidencePercent(flag.confidence) + '%'"
+                  >
                     <div
                       class="confidence-fill"
                       [style.width.%]="flag.confidence * 100"
-                      [class]="
-                        flag.confidence >= 0.8 ? 'high' : flag.confidence >= 0.5 ? 'medium' : 'low'
-                      "
+                      [class]="confidenceBand(flag.confidence, 0.5)"
                     ></div>
                   </div>
                   <span class="confidence-value">{{ (flag.confidence * 100).toFixed(0) }}%</span>
@@ -240,27 +286,58 @@
         class="collapsible-section"
         *ngIf="meta.confidence_initial !== undefined || meta.confidence_final !== undefined"
       >
-        <button class="section-toggle" (click)="toggleSection('confidence')">
-          <span class="toggle-icon" [class.expanded]="isSectionExpanded('confidence')">▶</span>
+        <button
+          type="button"
+          class="section-toggle"
+          (click)="toggleSection('confidence')"
+          [attr.aria-expanded]="isSectionExpanded('confidence')"
+          aria-controls="ctx-section-confidence"
+        >
+          <span class="toggle-state" aria-hidden="true">{{
+            isSectionExpanded('confidence') ? 'Hide' : 'Show'
+          }}</span>
           <span class="section-title">Confidence Breakdown</span>
         </button>
 
-        <div class="section-content" *ngIf="isSectionExpanded('confidence')">
+        <div
+          class="section-content"
+          id="ctx-section-confidence"
+          *ngIf="isSectionExpanded('confidence')"
+        >
           <div class="confidence-timeline">
             <div class="confidence-step">
               <div class="step-label">Initial (from sources)</div>
-              <div class="step-bar" [style.width.%]="(meta.confidence_initial ?? 0) * 100"></div>
+              <div class="step-track">
+                <div
+                  class="step-bar"
+                  role="progressbar"
+                  aria-label="Initial confidence from sources"
+                  aria-valuemin="0"
+                  aria-valuemax="100"
+                  [attr.aria-valuenow]="confidencePercent(meta.confidence_initial)"
+                  [style.width.%]="(meta.confidence_initial ?? 0) * 100"
+                ></div>
+              </div>
               <div class="step-value">{{ formatConfidenceValue(meta.confidence_initial) }}</div>
             </div>
 
-            <div class="timeline-arrow">↓</div>
+            <div class="timeline-connector" aria-hidden="true"></div>
 
             <div class="confidence-step" *ngIf="meta.reasoning_veto?.level !== 'none'">
               <div class="step-label">After Reasoning Veto</div>
-              <div
-                class="step-bar veto"
-                [style.width.%]="(meta.confidence_final ?? meta.confidence_initial ?? 0) * 100"
-              ></div>
+              <div class="step-track">
+                <div
+                  class="step-bar veto"
+                  role="progressbar"
+                  aria-label="Confidence after reasoning veto"
+                  aria-valuemin="0"
+                  aria-valuemax="100"
+                  [attr.aria-valuenow]="
+                    confidencePercent(meta.confidence_final ?? meta.confidence_initial)
+                  "
+                  [style.width.%]="(meta.confidence_final ?? meta.confidence_initial ?? 0) * 100"
+                ></div>
+              </div>
               <div class="step-value">
                 {{ formatConfidenceValue(meta.confidence_final || meta.confidence_initial) }}
               </div>
@@ -277,11 +354,10 @@
             </div>
 
             <div
-              class="timeline-arrow"
+              class="timeline-connector"
+              aria-hidden="true"
               *ngIf="meta.reasoning_veto?.level !== 'none' && meta.factual_guard?.cap"
-            >
-              ↓
-            </div>
+            ></div>
 
             <div
               class="confidence-step"
@@ -292,7 +368,17 @@
               "
             >
               <div class="step-label">After Factual Guard</div>
-              <div class="step-bar guard" [style.width.%]="guard.cap * 100"></div>
+              <div class="step-track">
+                <div
+                  class="step-bar guard"
+                  role="progressbar"
+                  aria-label="Confidence after factual guard"
+                  aria-valuemin="0"
+                  aria-valuemax="100"
+                  [attr.aria-valuenow]="confidencePercent(guard.cap)"
+                  [style.width.%]="guard.cap * 100"
+                ></div>
+              </div>
               <div class="step-value">{{ formatConfidenceValue(guard.cap) }}</div>
               <div class="step-reduction" *ngIf="guard.cap !== undefined">
                 {{
@@ -303,14 +389,21 @@
               </div>
             </div>
 
-            <div class="timeline-arrow" *ngIf="meta.confidence_final">↓</div>
+            <div class="timeline-connector" aria-hidden="true" *ngIf="meta.confidence_final"></div>
 
             <div class="confidence-step final">
               <div class="step-label">Final Confidence</div>
-              <div
-                class="step-bar final"
-                [style.width.%]="(meta.confidence_final ?? 0) * 100"
-              ></div>
+              <div class="step-track">
+                <div
+                  class="step-bar final"
+                  role="progressbar"
+                  aria-label="Final confidence"
+                  aria-valuemin="0"
+                  aria-valuemax="100"
+                  [attr.aria-valuenow]="confidencePercent(meta.confidence_final)"
+                  [style.width.%]="(meta.confidence_final ?? 0) * 100"
+                ></div>
+              </div>
               <div class="step-value">{{ formatConfidenceValue(meta.confidence_final) }}</div>
             </div>
           </div>
@@ -322,13 +415,25 @@
         class="collapsible-section"
         *ngIf="meta.source_conflicts && meta.source_conflicts.length > 0"
       >
-        <button class="section-toggle conflict" (click)="toggleSection('conflicts')">
-          <span class="toggle-icon" [class.expanded]="isSectionExpanded('conflicts')">▶</span>
+        <button
+          type="button"
+          class="section-toggle conflict"
+          (click)="toggleSection('conflicts')"
+          [attr.aria-expanded]="isSectionExpanded('conflicts')"
+          aria-controls="ctx-section-conflicts"
+        >
+          <span class="toggle-state" aria-hidden="true">{{
+            isSectionExpanded('conflicts') ? 'Hide' : 'Show'
+          }}</span>
           <span class="section-title">Source Conflicts</span>
           <span class="conflict-count">{{ meta.source_conflicts.length }}</span>
         </button>
 
-        <div class="section-content" *ngIf="isSectionExpanded('conflicts')">
+        <div
+          class="section-content"
+          id="ctx-section-conflicts"
+          *ngIf="isSectionExpanded('conflicts')"
+        >
           <div class="conflict-list">
             <div class="conflict-item" *ngFor="let conflict of meta.source_conflicts">
               <div class="conflict-sources">
@@ -347,7 +452,7 @@
         </div>
       </div>
 
-      <!-- ORIGINAL SECTIONS (KEPT) -->
+      <!-- PRIMARY SOURCE SUMMARY -->
       <div class="primary-source">
         <div class="meta-item">
           <span class="meta-label">Primary Source:</span>
@@ -355,13 +460,22 @@
         </div>
 
         <div class="meta-item" *ngIf="meta.confidence_final !== undefined">
+          <span class="meta-label">Final Confidence:</span>
           <div class="confidence-bar-container">
-            <span class="meta-label">Final Confidence:</span>
             <div
-              class="confidence-bar"
-              [style.width.%]="meta.confidence_final * 100"
-              [class.low]="meta.confidence_final < 0.7"
-            ></div>
+              class="confidence-track"
+              role="progressbar"
+              aria-label="Final confidence"
+              aria-valuemin="0"
+              aria-valuemax="100"
+              [attr.aria-valuenow]="confidencePercent(meta.confidence_final)"
+            >
+              <div
+                class="confidence-bar"
+                [style.width.%]="meta.confidence_final * 100"
+                [class.low]="meta.confidence_final < 0.7"
+              ></div>
+            </div>
             <span class="confidence-text">{{ (meta.confidence_final * 100).toFixed(0) }}%</span>
           </div>
         </div>
@@ -380,7 +494,14 @@
           <div class="sources-list">
             <div class="source-score" *ngFor="let item of getSourcesArray(meta.sources_considered)">
               <span class="source-name">{{ formatSource(item.source) }}</span>
-              <div class="score-bar">
+              <div
+                class="score-bar"
+                role="progressbar"
+                [attr.aria-label]="formatSource(item.source) + ' score'"
+                aria-valuemin="0"
+                aria-valuemax="100"
+                [attr.aria-valuenow]="confidencePercent(item.score)"
+              >
                 <div class="score-fill" [style.width.%]="item.score * 100"></div>
               </div>
               <span class="score-text">{{ (item.score * 100).toFixed(0) }}%</span>

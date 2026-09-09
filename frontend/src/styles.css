@@ -1,28 +1,63 @@
 /* Global Design System */
+/*
+ * A single neutral dark theme: black, white and grey, with no chromatic accent.
+ * The primary action is a white fill with dark ink, so emphasis comes from
+ * contrast rather than from a hue. Colour is reserved for status — error,
+ * success, warning — and is used sparingly.
+ *
+ * Every text token clears WCAG AA (4.5:1) against all five ground steps
+ * (--primary-color through --primary-lite). --primary-lite is the lightest
+ * ground and therefore the binding constraint. The ramp starts at #181818
+ * rather than pure black: a true-black canvas makes every panel above it read
+ * as a hard edge, and the grey steps do more work when the floor is lifted.
+ */
 :root {
-  /* Colors */
-  --primary-color: #000000;
-  --primary-second: #272727;
-  --primary-dark: #303030;
-  --primary-light: #393939;
-  --primary-lite: #444444;
-  --accent-color: #ffc107;
-  --accent-lite: #ffeaab;
-  --success-color: #4caf50;
-  --error-color: #f44336;
-  --warning-color: #ff9800;
+  /* Ground ramp, darkest to lightest */
+  --primary-color: #181818;
+  --primary-second: #212121;
+  --primary-dark: #2a2a2a;
+  --primary-light: #303030;
+  --primary-lite: #3a3a3a;
+  /* Field/inset surface: a field reads as recessed only if it is darker than
+     the panel it sits on. */
+  --secondary-dark: #141414;
 
-  /* Neutrals */
-  --gray-50: #fafafa;
-  --gray-100: #f5f5f5;
-  --gray-200: #eeeeee;
-  --gray-300: #e0e0e0;
-  --gray-400: #bdbdbd;
-  --gray-500: #9e9e9e;
-  --gray-600: #757575;
-  --gray-700: #616161;
-  --gray-800: #424242;
-  --gray-900: #212121;
+  /* The neutral primary. A white fill carries dark ink at 19.4:1, which is why
+     emphasis needs no colour. */
+  --accent-color: #ffffff;
+  --on-accent: #0d0d0d;
+  /* Quiet neutral wash for a selected or hovered surface. */
+  --accent-lite: #ffffff14;
+  --accent-bg: #ffffff0f;
+
+  /* Status colours, AA on every ground step */
+  --success-color: #5cc98d;
+  --error-color: #ff8079;
+  --warning-color: #e0a838;
+
+  /* Status tints, so status text always has a legible backing */
+  --success-bg: #12291d;
+  --error-bg: #2e1615;
+  --warning-bg: #2b220f;
+
+  /* Text tiers — three weights, each AA on all five grounds */
+  --text-primary: #ececec;
+  --text-secondary: #c2c2c2;
+  --text-muted: #a6a6a6;
+
+  /* Borders. A border delimits a control, so WCAG 1.4.11 asks 3:1 rather than
+     the text threshold; this clears it on every ground (3.29:1 at the
+     lightest). --border-subtle is for dividers inside an already-bounded
+     surface, where nothing is being delimited and the rule does not apply. */
+  --border-color: #8a8a8a;
+  --border-subtle: #3f3f3f;
+  /* The hairline a resting field carries. Quiet on purpose: the field is found
+     by its fill, and --border-color takes over on hover and focus. */
+  --border-quiet: #4a4a4a;
+
+  /* Focus. Neutral, so it reads as focus rather than as a status. */
+  --focus-ring: #ffffff;
+
 
   /* Spacing */
   --spacing-xs: 4px;
@@ -31,21 +66,59 @@
   --spacing-lg: 24px;
   --spacing-xl: 32px;
 
-  /* Border radius */
-  --radius-sm: 4px;
-  --radius-md: 8px;
-  --radius-lg: 12px;
-  --radius-xl: 16px;
+  /* Type scale */
+  --fs-xs: 11px;
+  --fs-sm: 12px;
+  --fs-md: 13px;
+  --fs-base: 14px;
+  --fs-lg: 16px;
+  --fs-xl: 20px;
+  --fs-2xl: 26px;
 
-  /* Shadows */
-  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.12), 0 1px 2px rgba(0, 0, 0, 0.24);
-  --shadow-md: 0 3px 6px rgba(0, 0, 0, 0.16), 0 3px 6px rgba(0, 0, 0, 0.23);
-  --shadow-lg: 0 10px 20px rgba(0, 0, 0, 0.19), 0 6px 6px rgba(0, 0, 0, 0.23);
+  /* Every region's top bar is this tall, so the sidebar, the conversation and
+     the tools panel share one horizon instead of three. */
+  --header-h: 56px;
+
+  /* Control heights. Roomy rather than dense: a comfortable target is part of
+     what makes a form feel friendly instead of technical. */
+  --control-h: 44px;
+  --control-h-sm: 34px;
+  --control-h-lg: 52px;
+
+  /* Corner scale. Generous, and --radius-pill for anything capsule-shaped. */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 16px;
+  --radius-xl: 24px;
+  --radius-pill: 999px;
+
+  /* Shadows. Restrained: on a dark ground a heavy shadow reads as grime, so
+     elevation is carried by the ground ramp and a hairline instead. */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-md: 0 2px 8px rgba(0, 0, 0, 0.35);
+  --shadow-mg: 0 4px 14px rgba(0, 0, 0, 0.4);
+  --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.45);
+
+  /* Stacking order, so overlays stop colliding at one arbitrary z-index */
+  --z-base: 1;
+  --z-sticky: 10;
+  --z-dropdown: 100;
+  --z-overlay: 1000;
+  --z-modal: 1100;
 
   /* Transitions */
   --transition-fast: 150ms ease;
   --transition-base: 250ms ease;
-  --transition-slow: 350ms ease;
+}
+
+/* Motion is decorative here; every transition above is safe to drop. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
 }
 
 /* Reset & Base */
@@ -58,10 +131,12 @@ body {
   padding: 0;
   font-family:
     -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
-  font-size: 14px;
+  font-size: var(--fs-base);
   line-height: 1.5;
-  color: var(--gray-50);
-  background: var(--gray-50);
+  /* Distinct fg/bg tokens: .layout paints over the body on most screens, but
+     anything rendered outside the shell relies on these two differing. */
+  color: var(--text-primary);
+  background: var(--primary-color);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
@@ -76,19 +151,6 @@ h6 {
   font-weight: 600;
 }
 
-h1 {
-  font-size: 30px;
-}
-h2 {
-  font-size: 22px;
-}
-h3 {
-  font-size: 18px;
-}
-h4 {
-  font-size: 16px;
-}
-
 p {
   margin: 0 0 var(--spacing-md) 0;
 }
@@ -98,37 +160,353 @@ button {
   font-size: inherit;
   cursor: pointer;
   border: none;
-  outline: none;
   transition: all var(--transition-base);
+}
+
+/*
+ * Disabled is stated with explicit colours rather than a blanket opacity.
+ * An opacity multiplies whatever the component chose, so the component can no
+ * longer reason about its own contrast: a token solved to 4.7:1 lands at 2.3:1
+ * and the label becomes unreadable. These two hold AA on every ground.
+ */
+/*
+ * Disabled is stated with explicit colours rather than a blanket opacity: an
+ * opacity multiplies whatever the component chose, so a token solved to 4.7:1
+ * lands at 2.3:1 and the label becomes unreadable.
+ *
+ * No border is added here. Giving a filled primary an outline on disable turns
+ * it into a different-looking control rather than a muted version of itself.
+ */
+/* The one hover for a filled primary, wherever it appears. Each component
+   inventing its own is how Add and Send came to behave differently. */
+button:hover:not(:disabled) {
+  filter: brightness(0.92);
+}
+
+button:active:not(:disabled) {
+  filter: brightness(0.85);
 }
 
 button:disabled {
   cursor: not-allowed;
-  opacity: 0.5;
+  color: var(--text-muted);
+  background-color: var(--primary-lite);
+}
+
+/*
+ * Baseline for every form control, so a field looks the same wherever it is
+ * used and a component only has to state what is different about its own.
+ *
+ * The shape is what makes these read as friendly rather than technical: a
+ * recessed fill the eye can find without a hard outline, a quiet hairline that
+ * strengthens on hover and focus, generous rounding, and a target tall enough
+ * to hit comfortably.
+ */
+input,
+textarea,
+select {
+  font-family: inherit;
+  font-size: var(--fs-base);
+  color: var(--text-primary);
+  background-color: var(--secondary-dark);
+  border: 1px solid var(--border-quiet);
+  border-radius: var(--radius-md);
+  padding: 0 var(--spacing-md);
+  transition:
+    border-color var(--transition-fast),
+    background var(--transition-fast);
 }
 
 input,
-textarea {
-  font-family: inherit;
-  font-size: inherit;
-  outline: none;
+select {
+  height: var(--control-h);
 }
+
+textarea {
+  padding: var(--spacing-sm) var(--spacing-md);
+  line-height: 1.5;
+  resize: vertical;
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--text-muted);
+}
+
+input:hover:not(:disabled),
+textarea:hover:not(:disabled),
+select:hover:not(:disabled) {
+  border-color: var(--border-color);
+}
+
+/*
+ * A field states focus by strengthening its own border, not by drawing a
+ * detached outline around it: an offset ring on an already-rounded field reads
+ * as a second box floating outside the first. The inner ring keeps the
+ * indicator visible without adding a shape.
+ */
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible,
+input:focus,
+textarea:focus,
+select:focus {
+  outline: none;
+  border-color: var(--text-secondary);
+  /* Only a field that draws its own edge shows focus this way. A bare field
+     sitting inside a container (the composer) has no border and no radius, so
+     an inset ring there paints a square inside a rounded box — those cases
+     hand focus to the container via :focus-within instead. */
+  box-shadow: inset 0 0 0 1px var(--text-secondary);
+  /* background-color, not the shorthand: the shorthand would clear the caret
+     image the select rule below paints. */
+  background-color: var(--primary-second);
+}
+
+/* Checkboxes and radios have no border to strengthen, so they keep the ring. */
+input[type='checkbox']:focus-visible,
+input[type='radio']:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+input:disabled,
+textarea:disabled,
+select:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* A checkbox or radio keeps its native box; the rules above are for text
+   fields and would collapse them. */
+/*
+ * Checkboxes are drawn rather than tinted. `accent-color` on a dark theme
+ * fills the whole box with the accent and punches the mark out of it, which at
+ * this size reads as a dark square inside a white one rather than as a tick.
+ */
+input[type='checkbox'],
+input[type='radio'] {
+  appearance: none;
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  background-color: transparent;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  position: relative;
+}
+
+input[type='radio'] {
+  border-radius: var(--radius-pill);
+}
+
+input[type='checkbox']:checked,
+input[type='radio']:checked {
+  background-color: var(--accent-color);
+  border-color: var(--accent-color);
+}
+
+/* The tick is two borders rotated, so it scales with the box and needs no font. */
+input[type='checkbox']:checked::after {
+  content: '';
+  position: absolute;
+  left: 5px;
+  top: 1px;
+  width: 5px;
+  height: 9px;
+  border: solid var(--on-accent);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
+input[type='radio']:checked::after {
+  content: '';
+  position: absolute;
+  inset: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--on-accent);
+}
+
+/* Number spinners are a platform widget that matches no token here, and a
+   limit field is typed rather than nudged. */
+input[type='number'] {
+  appearance: textfield;
+}
+
+input[type='number']::-webkit-outer-spin-button,
+input[type='number']::-webkit-inner-spin-button {
+  appearance: none;
+  margin: 0;
+}
+
+/* The caret has to be drawn: a native select arrow on a dark ground renders in
+   a system colour that belongs to no token here. */
+select {
+  cursor: pointer;
+  appearance: none;
+  padding-right: var(--spacing-xl);
+  background-image:
+    linear-gradient(45deg, transparent 50%, currentColor 50%),
+    linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position:
+    right var(--spacing-md) center,
+    right calc(var(--spacing-md) + 5px) center;
+  background-size:
+    5px 5px,
+    5px 5px;
+  background-repeat: no-repeat;
+}
+
+/*
+ * The app's single focus indicator. It lives here rather than per-component so
+ * that no component can lose it, and it is keyed on :focus-visible so a
+ * pointer user never sees a ring while a keyboard user always does.
+ *
+ * Components must not set `outline: none` — without this ring there is no
+ * other signal of where focus is.
+ */
+:focus-visible {
+  /* No border-radius here: setting it would change the shape of the focused
+     element itself, so a pill or a 10px tab would snap to a different corner
+     the moment it took focus. The outline follows the element's own radius. */
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* Headings draw from the type scale, so a size exists in one place only. */
+h1 { font-size: var(--fs-2xl); }
+h2 { font-size: var(--fs-xl); }
+h3 { font-size: var(--fs-lg); }
+h4 { font-size: var(--fs-base); }
 
 /* Scrollbar styling */
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 12px;
+  height: 12px;
 }
 
+/* Transparent track: a filled one draws a permanent stripe down every scrolling
+   region, which reads as a border between panels that are not separate. */
 ::-webkit-scrollbar-track {
-  background: var(--primary-light);
+  background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: var(--gray-700);
-  border-radius: 4px;
+  background: var(--border-subtle);
+  border: 3px solid transparent;
+  background-clip: content-box;
+  border-radius: var(--radius-pill);
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--gray-500);
+  background: var(--border-quiet);
+  background-clip: content-box;
+}
+
+/* ── Menus and listboxes ───────────────────────────────────────────────────
+ * One popup look for every menu and dropdown in the app. A native <select>
+ * cannot be styled past its trigger — the platform draws the list itself, in
+ * its own light palette — so anywhere the list matters, a listbox built from
+ * these classes is used instead.
+ *
+ * Global rather than per-component because the point is that all of them match.
+ */
+/*
+ * A popup has to read as floating above whatever it covers. On a neutral dark
+ * theme, surface lightness alone cannot do that — the lightest step still sits
+ * under 2:1 against the grounds it opens over — so the separation comes from a
+ * boundary at 3.29:1 (WCAG 1.4.11) and a real shadow, with the lifted surface
+ * only reinforcing it.
+ */
+.popup-panel {
+  position: absolute;
+  z-index: var(--z-dropdown);
+  min-width: 180px;
+  margin: var(--spacing-xs) 0 0;
+  padding: var(--spacing-xs);
+  list-style: none;
+  background: var(--primary-lite);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.popup-item {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  width: 100%;
+  min-height: var(--control-h-sm);
+  padding: 0 var(--spacing-sm);
+  text-align: left;
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  font-size: var(--fs-md);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.popup-item:hover,
+.popup-item.active {
+  /* Lighter than the lifted popup surface, not the page ground it floats over. */
+  background: #4f4f4f;
+}
+
+/* The selected entry is marked by weight, so the hover fill stays free to mean
+   "the one you are about to pick". */
+.popup-item[aria-selected='true'] {
+  font-weight: 600;
+}
+
+
+/* A trigger that opens one of these panels. */
+.popup-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  height: var(--control-h);
+  padding: 0 var(--spacing-md);
+  background: var(--secondary-dark);
+  border: 1px solid var(--border-quiet);
+  border-radius: var(--radius-md);
+  color: var(--text-primary);
+  font-size: var(--fs-base);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.popup-trigger:hover {
+  border-color: var(--border-color);
+}
+
+/* The caret is geometry, not a glyph. */
+.popup-caret {
+  width: 0;
+  height: 0;
+  flex: 0 0 auto;
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+  border-top: 5px solid currentColor;
+  transition: transform var(--transition-fast);
+}
+
+.popup-caret.open {
+  transform: rotate(180deg);
+}
+
+/*
+ * With the sidebar hidden, the shell's restore control occupies the left of the
+ * header band, so the region header underneath it starts further in. Global
+ * because the shell cannot reach into a routed component's own stylesheet.
+ */
+.layout.sidebar-hidden .chat-header,
+.layout.sidebar-hidden .models-header {
+  padding-left: 84px;
 }

@@ -1,102 +1,185 @@
-.bubble {
-  max-width: 90%;
-  padding: 10px;
-  border-radius: var(--radius-lg);
+/*
+ * A turn is sized to its content, not to the column. `width: fit-content` with
+ * a max keeps a one-line question a one-line bubble instead of a full-width
+ * box with the text in a corner.
+ */.bubble {
+  width: fit-content;
+  max-width: min(75%, 620px);
   position: relative;
   white-space: pre-wrap;
   word-wrap: break-word;
-}
-
-.bubble:hover {
-  box-shadow: var(--shadow-lg);
-}
-
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-sm);
+}/* The user's turn is a bubble on the right; the assistant's is bare text on the
+   left, so the answer reads as the page's own content rather than as a reply
+   card. Only one of the two needs a container. */
 .bubble.user {
-  background: var(--gray-800);
-  color: white;
+  padding: 10px var(--spacing-md);
+  background: var(--primary-light);
+  color: var(--text-primary);
+  border-radius: var(--radius-xl);
   margin-left: auto;
-  border-bottom-right-radius: var(--radius-sm);
-}
-
-.bubble.user .remember {
-  background: rgba(0, 0, 0, 0.1);
-  color: white;
-}
-
-.bubble.user .remember:hover {
-  background: rgba(0, 0, 0, 0.2);
-  border-color: white;
-}
-
-.bubble.assistant {
-  background: var(--primary-second);
-  color: white;
+  align-items: flex-end;
+}.bubble.assistant {
+  padding: 0;
+  background: transparent;
+  color: var(--text-primary);
+  max-width: 100%;
   margin-right: auto;
-  border-bottom-left-radius: var(--radius-sm);
-}
-
-.content {
-  margin-bottom: 20px;
-}
-
-.reasoning-section {
-  margin-bottom: 12px;
-}
-
-.reasoning-toggle {
+  align-items: flex-start;
+}.content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-sm);
+}/* Trust summary above the answer */
+.trust-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-sm);
+  font-size: var(--fs-sm);
+  /* Rendered markup is the sibling; this row is plain text and must not
+     inherit the bubble's pre-wrap collapsing rules. */
+  white-space: normal;
+}.confidence-pill {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 3px var(--spacing-sm);
+  border-radius: var(--radius-md);
+  background: var(--primary-dark);
+  color: var(--text-secondary);
+}.confidence-band {
+  font-weight: 600;
+  color: var(--text-primary);
+}.confidence-value {
+  font-variant-numeric: tabular-nums;
+}.confidence-pill.high .confidence-band {
+  color: var(--success-color);
+}.confidence-pill.moderate .confidence-band {
+  color: var(--text-primary);
+}/* Low confidence is the one case worth a tint of its own; error text needs
+   --error-bg behind it to stay legible. */
+.confidence-pill.low {
+  background: var(--error-bg);
+}.confidence-pill.low .confidence-band {
+  color: var(--error-color);
+}/*
+ * Always-visible warning. A button because it opens the context panel, and
+ * text-only because a count is what the reader actually needs to know.
+ */
+.guard-badge {
+  display: inline-flex;
+  align-items: center;
+  height: var(--control-h-sm);
+  padding: 0 var(--spacing-sm);
+  border-radius: var(--radius-md);
+  background: var(--primary-dark);
+  color: var(--text-primary);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  cursor: pointer;
+  transition: background var(--transition-base);
+}.guard-badge:hover {
+  background: var(--primary-lite);
+}.guard-badge.high {
+  background: var(--error-bg);
+  color: var(--error-color);
+}.guard-badge.medium {
+  background: var(--warning-bg);
+  color: var(--warning-color);
+}.guard-badge.high:hover,
+.guard-badge.medium:hover {
+  /* Darkening is not available on a tint, so the border carries the hover */
+  border-color: var(--text-primary);
+  background: var(--primary-dark);
+  color: var(--text-primary);
+}.reasoning-section {
+  white-space: normal;
+}.reasoning-toggle {
   display: flex;
   align-items: center;
-  gap: 8px;
+  width: 100%;
+  gap: var(--spacing-sm);
   background: none;
   border: none;
-  color: rgba(255, 255, 255, 0.7);
+  color: var(--text-secondary);
   cursor: pointer;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 500;
   padding: 4px 0;
   transition: color var(--transition-base);
   text-align: left;
-}
-
-.reasoning-toggle:hover {
-  color: var(--primary-lite);
-}
-
-.reasoning-icon {
+}.reasoning-toggle:hover {
+  color: var(--text-primary);
+}.reasoning-icon {
   display: inline-flex;
   align-items: center;
   min-width: 12px;
   font-size: 10px;
   transition: transform 0.2s ease;
-}
-
-.reasoning-label {
+}.reasoning-label {
   text-transform: uppercase;
   letter-spacing: 0.5px;
-}
-
-.reasoning-confidence {
+}/* Streaming marker on the toggle, so a collapsed panel still shows activity */
+.reasoning-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   margin-left: auto;
-  font-weight: 600;
-}
-
-.reasoning-content {
-  margin-top: 8px;
-  padding: 10px;
-  background: var(--gray-500);
+  padding: 2px var(--spacing-sm);
   border-radius: var(--radius-md);
-  font-size: 13px;
+  background: var(--primary-dark);
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}.reasoning-content {
+  margin-top: var(--spacing-sm);
+  padding: 10px;
+  background: var(--primary-dark);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  font-size: var(--fs-md);
   line-height: 1.5;
-  color: rgb(0, 0, 0);
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+}/* Live generation status at the tail of the streaming text */
+.stream-status {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+  white-space: normal;
+}.mini-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}.mini-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  animation: mini-pulse 1.2s ease-in-out infinite;
+}.mini-dot:nth-child(2) {
+  animation-delay: 0.2s;
+}.mini-dot:nth-child(3) {
+  animation-delay: 0.4s;
 }
 
-
-.main-content {
-  margin-top: 8px;
-  padding-bottom: 10px;
-}
-
-.attachment {
+@keyframes mini-pulse {
+  0%,
+  100% {
+    opacity: 0.3;
+  }
+  50% {
+    opacity: 1;
+  }
+}.main-content {
+  padding-bottom: 0;
+}.attachment {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -106,102 +189,64 @@
   background: rgba(255, 255, 255, 0.08);
   font-size: 12px;
   color: inherit;
-}
-
+}/*
+ * A static action row rather than a hover-revealed overlay: hover is not
+ * available on touch and never exposed these controls to a keyboard user at
+ * all. Quiet styling keeps them out of the way without hiding them.
+ */
+/* Actions sit under the turn they belong to, on the same side as it, so the
+   row does not float away from the text it acts on. */
 .message-actions {
   display: flex;
-  gap: 8px;
-  position: absolute;
-  bottom: 4px;
-  right: 8px;
-}
-
+  flex-wrap: wrap;
+  gap: var(--spacing-xs);
+  justify-content: inherit;
+}.bubble.assistant .message-actions {
+  margin-top: var(--spacing-xs);
+}/* Borderless and muted: three outlined pills under every turn make the
+   transcript read as a list of forms. They gain a surface on hover, which is
+   when the user is actually reaching for one. */
 .remember,
 .edit,
 .metadata,
 .speak {
-  font-size: 12px;
-  padding: 4px 8px;
-  margin: 5px;
+  font-size: var(--fs-sm);
+  height: var(--control-h-sm);
+  padding: 0 var(--spacing-sm);
   border-radius: var(--radius-md);
-  background: var(--gray-500);
-  cursor: pointer;
-  opacity: 0;
-  transition: all var(--transition-base);
-  backdrop-filter: blur(4px);
+  background: transparent;
   border: none;
-}
-
-.bubble:hover .remember,
-.bubble:hover .edit,
-.bubble:hover .metadata,
-.bubble:hover .speak {
-  opacity: 1;
-}
-
-.speak.speaking {
-  opacity: 1;
-  background: var(--error-color);
-  color: white;
-}
-
-.remember:hover,
-.edit:hover,
-.metadata:hover,
-.speak:hover {
-  background: var(--gray-600);
-  box-shadow: var(--shadow-mg);
-  transform: scale(1.05);
-}
-
-.edit {
-  padding: 0px 25px;
-  background: var(--primary-light);
-  color: white;
-}
-
-.edit:hover {
-  background: var(--primary-dark);
-  box-shadow: var(--shadow-mg);
-  transform: scale(1.05);
-}
-
-.bubble.editing {
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: all var(--transition-base);
+}.speak.speaking {
+  background: var(--error-bg);
+  color: var(--error-color);
+}.bubble.editing {
   max-width: 95%;
   padding: 15px;
-}
-
-.edit-container {
+}.edit-container {
   display: flex;
   flex-direction: column;
   gap: 10px;
   width: 100%;
-}
-
-.edit-textarea {
+}.edit-textarea {
   width: 100%;
   min-height: 60px;
   max-height: 40vh;
   padding: 10px;
   border-radius: var(--radius-md);
-  background: rgba(255, 255, 255, 0.05);
-  color: white;
-  font-size: 14px;
+  background: var(--secondary-dark);
+  border: 1px solid var(--border-color);
+  color: var(--text-primary);
+  font-size: var(--fs-base);
   resize: none;
-  outline: none;
   overflow-y: hidden;
-}
-
-.edit-textarea:focus {
-  background: rgba(255, 255, 255, 0.08);
-}
-
-.edit-actions {
+}.edit-actions {
   display: flex;
   justify-content: flex-end;
-}
-
-.btn-edit-action {
+  gap: var(--spacing-sm);
+}.btn-edit-action {
   padding: 6px 16px;
   border-radius: var(--radius-md);
   border: none;
@@ -209,138 +254,139 @@
   font-size: 13px;
   font-weight: 500;
   transition: all var(--transition-base);
-}
-
-.btn-cancel {
+}.btn-cancel {
   background: var(--primary-light);
-  color: white;
-}
-
-.btn-cancel:hover {
+  color: var(--text-primary);
+}.btn-cancel:hover {
   background: var(--primary-lite);
-}
-
-.btn-resend {
+}.btn-resend {
   background: var(--primary-light);
-  color: white;
-}
-
-.btn-resend:hover:not(:disabled) {
+  color: var(--text-primary);
+}.btn-resend:hover:not(:disabled) {
   background: var(--primary-lite);
   transform: scale(1.05);
-}
-
-.btn-resend:disabled {
+}.btn-resend:disabled {
   opacity: 0.5;
   cursor: not-allowed;
-}
-
-/* Rendered markdown (assistant messages) */
+}/*
+ * Rendered markdown (assistant messages).
+ *
+ * The markup arrives through [innerHTML] and therefore carries none of this
+ * component's scoping attributes, so every rule that has to reach it is
+ * written through ::ng-deep, bounded by :host so it cannot leak upward.
+ */
 .markdown-body {
   /* Bubble uses pre-wrap for plain text; rendered HTML handles its own spacing */
   white-space: normal;
-}
-
-.markdown-body p {
+}:host ::ng-deep .markdown-body p {
   margin: 0 0 8px;
-}
-
-.markdown-body p:last-child {
+}:host ::ng-deep .markdown-body p:last-child {
   margin-bottom: 0;
-}
-
-.markdown-body pre {
-  background: var(--gray-900);
-  color: var(--gray-100);
-  padding: 10px 12px;
+}:host ::ng-deep .markdown-body pre {
+  position: relative;
+  background: var(--primary-color);
+  color: var(--text-primary);
+  padding: var(--spacing-sm) 12px;
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
+  /* The bubble sets pre-wrap on the ancestor; a scroll container only works
+     once the code block opts back out of wrapping. */
+  white-space: pre;
   overflow-x: auto;
-  font-size: 13px;
+  font-size: var(--fs-md);
   line-height: 1.5;
-}
-
-.markdown-body code {
-  background: rgba(0, 0, 0, 0.35);
+}/*
+ * Copy control, injected as the code block's first child.
+ * A float reserves space for it instead of overlapping the first line, and
+ * sticky keeps it at the visible right edge while the block scrolls sideways —
+ * absolute positioning would anchor it to the scroll content and slide it out
+ * of view.
+ */
+:host ::ng-deep .markdown-body pre .code-copy {
+  float: right;
+  position: sticky;
+  top: 0;
+  right: 0;
+  margin-left: var(--spacing-sm);
+  height: 24px;
+  padding: 0 var(--spacing-sm);
+  font-family: inherit;
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color);
+  background: var(--primary-second);
+  color: var(--text-secondary);
+  cursor: pointer;
+}:host ::ng-deep .markdown-body pre .code-copy:hover {
+  background: var(--primary-light);
+  color: var(--text-primary);
+}:host ::ng-deep .markdown-body code {
+  background: var(--primary-color);
   padding: 2px 5px;
   border-radius: var(--radius-sm);
   font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
-  font-size: 13px;
-}
-
-.markdown-body pre code {
+  font-size: var(--fs-md);
+}:host ::ng-deep .markdown-body pre code {
   background: none;
   padding: 0;
-}
-
-.markdown-body ul,
-.markdown-body ol {
+}:host ::ng-deep .markdown-body ul,
+:host ::ng-deep .markdown-body ol {
   margin: 0 0 8px;
   padding-left: 22px;
-}
-
-.markdown-body li {
+}:host ::ng-deep .markdown-body li {
   margin: 2px 0;
-}
-
-.markdown-body blockquote {
+}:host ::ng-deep .markdown-body blockquote {
   margin: 8px 0;
   padding: 4px 12px;
-  border-left: 3px solid var(--gray-500);
-  color: var(--gray-300);
-}
-
-.markdown-body table {
+  border-left: 3px solid var(--border-color);
+  color: var(--text-secondary);
+}:host ::ng-deep .markdown-body table {
   border-collapse: collapse;
   margin: 8px 0;
   max-width: 100%;
   display: block;
   overflow-x: auto;
-}
-
-.markdown-body th,
-.markdown-body td {
-  border: 1px solid var(--gray-600);
+}:host ::ng-deep .markdown-body th,
+:host ::ng-deep .markdown-body td {
+  border: 1px solid var(--border-subtle);
   padding: 4px 8px;
-}
-
-.markdown-body a {
-  color: var(--accent-lite);
-}
-
-.markdown-body h1,
-.markdown-body h2,
-.markdown-body h3,
-.markdown-body h4 {
+}:host ::ng-deep .markdown-body a {
+  color: var(--text-primary);
+  text-decoration: underline;
+}:host ::ng-deep .markdown-body h1,
+:host ::ng-deep .markdown-body h2,
+:host ::ng-deep .markdown-body h3,
+:host ::ng-deep .markdown-body h4 {
   margin: 12px 0 6px;
-  font-size: 15px;
+  font-size: var(--fs-lg);
 }
 
 @media (max-width: 768px) {
   .bubble {
     max-width: 90%;
-    padding: 8px 10px;
+    padding: var(--spacing-sm) 10px;
   }
 
   .message-actions {
-    position: static;
-    opacity: 1;
     justify-content: center;
-    margin-top: 8px;
   }
 
   .remember,
-  .edit {
-    opacity: 1;
+  .edit,
+  .metadata,
+  .speak {
     flex: 1;
-  }
-
-  .remember:hover,
-  .edit:hover {
-    box-shadow: var(--shadow-mg);
-    transform: none;
   }
 
   .edit-textarea {
     min-height: 100px;
   }
+}.remember:hover,
+.edit:hover,
+.metadata:hover,
+.speak:hover {
+  background: var(--accent-bg);
+  border-color: var(--border-color);
+  color: var(--text-primary);
 }

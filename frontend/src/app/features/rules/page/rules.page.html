@@ -1,41 +1,53 @@
 <div class="rules-container">
-  <!-- Loading State -->
-  @if (rulesStore.loading()) {
-    <div class="rules-loading">
+  <!-- Initial load, before any rules exist to render -->
+  @if (rulesStore.loading() && !rulesStore.rules()) {
+    <div class="rules-loading" role="status">
       <p>Loading session rules...</p>
     </div>
   }
 
   <!-- Error State -->
   @if (rulesStore.error()) {
-    <div class="rules-error">
+    <div class="rules-error" role="alert">
       <p>{{ rulesStore.error() }}</p>
-    </div>
-  }
-
-  <!-- Success State -->
-  @if (rulesStore.saved()) {
-    <div class="rules-success">
-      <p>Rules saved successfully</p>
     </div>
   }
 
   <!-- Rules Content -->
   <div class="rules-wrapper">
-    @if (rulesStore.currentSessionId()) {
-      <div class="session-rules-header">
-        <div class="session-info">
-          <h3>Rules & Settings</h3>
-          <p>Customize search providers, limits, and AI behavior</p>
-        </div>
-        <button class="reset-button" (click)="resetToDefaults()" title="Reset to default settings">
-          Reset Settings
-        </button>
+    <div class="session-rules-header">
+      <div class="session-info">
+        <h3>Rules &amp; Settings</h3>
+        <p>Customize search providers, limits, and AI behavior</p>
       </div>
-    }
+      <div class="header-side">
+        <!-- Fields commit on blur; this is the only signal of where an edit stands. -->
+        <span
+          class="save-status"
+          role="status"
+          [class.pending]="saveState() === 'pending'"
+          [class.saving]="saveState() === 'saving'"
+          [class.saved]="saveState() === 'saved'"
+        >
+          {{ saveStateLabel() }}
+        </span>
+        @if (rulesStore.currentSessionId()) {
+          <button
+            class="reset-button"
+            [class.confirming]="confirmingReset"
+            (click)="resetToDefaults()"
+            [title]="
+              confirmingReset ? 'Click again to confirm reset' : 'Reset to default settings'
+            "
+          >
+            {{ confirmingReset ? 'Confirm reset' : 'Reset Settings' }}
+          </button>
+        }
+      </div>
+    </div>
 
     <!-- Web Search Providers Section -->
-    <div class="rules-section yellow">
+    <div class="rules-section rule-left">
       <h3>
         Web Search Providers
         @if (!hasSearchEnabled()) {
@@ -54,6 +66,7 @@
         <label class="toggle-switch">
           <input
             type="checkbox"
+            aria-label="SearXNG search provider"
             [checked]="rulesStore.rules()?.searxng ?? false"
             (change)="toggleSessionRule('searxng')"
           />
@@ -69,6 +82,7 @@
         <label class="toggle-switch">
           <input
             type="checkbox"
+            aria-label="DuckDuckGo search provider"
             [checked]="rulesStore.rules()?.duckduckgo ?? false"
             (change)="toggleSessionRule('duckduckgo')"
           />
@@ -84,6 +98,7 @@
         <label class="toggle-switch">
           <input
             type="checkbox"
+            aria-label="Tavily search provider"
             [checked]="rulesStore.rules()?.tavily ?? false"
             (change)="toggleSessionRule('tavily')"
           />
@@ -99,6 +114,7 @@
         <label class="toggle-switch">
           <input
             type="checkbox"
+            aria-label="Serper search provider"
             [checked]="rulesStore.rules()?.serper ?? false"
             (change)="toggleSessionRule('serper')"
           />
@@ -117,6 +133,7 @@
         <label class="toggle-switch">
           <input
             type="checkbox"
+            aria-label="Advance search across all enabled providers"
             [checked]="rulesStore.rules()?.advanceSearch ?? false"
             (change)="toggleSessionRule('advanceSearch')"
           />
@@ -126,7 +143,7 @@
     </div>
 
     <!-- Content Extraction Section -->
-    <div class="rules-section lite-yellow">
+    <div class="rules-section rule-right">
       <h3>Content Extraction</h3>
       <p class="section-description">Enable or disable methods for extracting content from URLs</p>
 
@@ -138,6 +155,7 @@
         <label class="toggle-switch">
           <input
             type="checkbox"
+            aria-label="Tavily content extraction"
             [checked]="rulesStore.rules()?.tavilyExtract ?? false"
             (change)="toggleSessionRule('tavilyExtract')"
           />
@@ -155,6 +173,7 @@
         <label class="toggle-switch">
           <input
             type="checkbox"
+            aria-label="Local content extraction"
             [checked]="rulesStore.rules()?.localExtract ?? false"
             (change)="toggleSessionRule('localExtract')"
           />
@@ -175,6 +194,7 @@
         <label class="toggle-switch">
           <input
             type="checkbox"
+            aria-label="Advance extract using both methods"
             [checked]="rulesStore.rules()?.advanceExtract ?? false"
             (change)="toggleSessionRule('advanceExtract')"
           />
@@ -184,7 +204,7 @@
     </div>
 
     <!-- Customizable Limits Section -->
-    <div class="rules-section yellow">
+    <div class="rules-section rule-left">
       <h3>Custom Limits</h3>
       <p class="section-description">
         Override default limits for this session <br />
@@ -193,72 +213,84 @@
 
       <div class="limit-item">
         <div class="limit-info">
-          <span class="limit-name">Web Search Results</span>
+          <label class="limit-name" for="limit-web-search">Web Search Results</label>
           <span class="limit-desc">How many results to retrieve per search</span>
         </div>
         <input
+          id="limit-web-search"
           type="number"
           min="1"
           max="50"
           [value]="rulesStore.rules()?.webSearchLimit ?? ''"
+          (input)="markPending('webSearchLimit')"
           (blur)="updateLimit('webSearchLimit', $event)"
           placeholder="10"
           class="limit-input"
+          [class.pending]="isPending('webSearchLimit')"
         />
       </div>
 
       <div class="limit-item">
         <div class="limit-info">
-          <span class="limit-name">Memory Search Limit</span>
+          <label class="limit-name" for="limit-memory-search">Memory Search Limit</label>
           <span class="limit-desc">How many memories to retrieve</span>
         </div>
         <input
+          id="limit-memory-search"
           type="number"
           min="1"
           max="50"
           [value]="rulesStore.rules()?.memorySearchLimit ?? ''"
+          (input)="markPending('memorySearchLimit')"
           (blur)="updateLimit('memorySearchLimit', $event)"
           placeholder="10"
           class="limit-input"
+          [class.pending]="isPending('memorySearchLimit')"
         />
       </div>
 
       <div class="limit-item">
         <div class="limit-info">
-          <span class="limit-name">Conversation History Limit</span>
+          <label class="limit-name" for="limit-history">Conversation History Limit</label>
           <span class="limit-desc">How many previous messages to include</span>
         </div>
         <input
+          id="limit-history"
           type="number"
           min="1"
           max="50"
           [value]="rulesStore.rules()?.historyLimit ?? ''"
+          (input)="markPending('historyLimit')"
           (blur)="updateLimit('historyLimit', $event)"
           placeholder="10"
           class="limit-input"
+          [class.pending]="isPending('historyLimit')"
         />
       </div>
 
       <div class="limit-item bottom">
         <div class="limit-info">
-          <span class="limit-name">File Upload Max Characters</span>
+          <label class="limit-name" for="limit-file-chars">File Upload Max Characters</label>
           <span class="limit-desc">Maximum characters to extract from uploaded files</span>
         </div>
         <input
+          id="limit-file-chars"
           type="number"
           min="1000"
           max="500000"
           step="1000"
           [value]="rulesStore.rules()?.fileUploadMaxChars ?? ''"
+          (input)="markPending('fileUploadMaxChars')"
           (blur)="updateLimit('fileUploadMaxChars', $event)"
           placeholder="50000"
           class="limit-input"
+          [class.pending]="isPending('fileUploadMaxChars')"
         />
       </div>
     </div>
 
     <!-- AI Behavior Section -->
-    <div class="rules-section yellow">
+    <div class="rules-section rule-left">
       <h3>AI Behavior</h3>
       <p class="section-description">Control how the model responds in this session</p>
 
@@ -270,6 +302,7 @@
         <label class="toggle-switch">
           <input
             type="checkbox"
+            aria-label="Show the model's reasoning"
             [checked]="chatStore.reasoningEnabled()"
             (change)="chatStore.toggleReasoning()"
           />
@@ -279,14 +312,17 @@
     </div>
 
     <!-- Custom Instructions Section -->
-    <div class="rules-section lite-yellow">
+    <div class="rules-section rule-right">
       <h3>Custom AI Instructions</h3>
       <p class="section-description">Add custom behavior rules or instruction</p>
 
       <div class="instructions-container">
         <textarea
           class="instructions-textarea"
+          [class.pending]="isPending('customInstructions')"
+          aria-label="Custom AI instructions for this session"
           [value]="rulesStore.rules()?.customInstructions ?? ''"
+          (input)="markPending('customInstructions')"
           (blur)="updateCustomInstructions($event)"
           placeholder="Enter custom instructions for this session...&#10;&#10;Examples:&#10;- Don't act as a teacher&#10;- Be more conversational&#10;- Provide code examples&#10;- Use bullet points"
           rows="6"

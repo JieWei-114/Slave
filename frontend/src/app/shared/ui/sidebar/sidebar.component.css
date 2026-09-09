@@ -1,201 +1,268 @@
-.sidebar {
-  padding: 10px;
+/*
+ * Flat, quiet sidebar: one surface with a hairline edge, no rounding at the
+ * viewport boundary and no shadows. Emphasis comes from spacing and from a
+ * single fill on the selected row.
+ */.sidebar {
+  /* No padding here: the header has to reach the region's top and side edges
+     so its hairline lands on the same horizon as the conversation header and
+     the tools panel. The list below carries the inset instead. */
+  padding: 0;
   display: flex;
   flex-direction: column;
-  background: var(--primary-dark);
-  border-radius: 10px;
-  gap: 10px;
+  /* The sidebar and the tools panel are the two rails either side of the
+     conversation, so they share one colour and the canvas keeps its own. */
+  background: var(--primary-color);
+  border-right: 1px solid var(--border-subtle);
+  gap: var(--spacing-xs);
   height: 100%;
-}
-
-.collapse {
-  width: 100%;
-  padding: 8px;
-  border-radius: 4px;
-  background: var(--primary-dark);
-  cursor: pointer;
-  transition: all 0.2s;
-  color: white;
-}
-
-.collapse:hover {
-  transform: translateY(-2px);
-  box-shadow: var(--shadow-lg);
-}
-
-.memory,
-.new {
+  min-width: 0;
+  overflow: hidden;
+}.sidebar-header {
   display: flex;
-  justify-content: left;
-  width: 100%;
-  padding: 10px;
-  border-radius: 4px;
-  background: var(--primary-dark);
+  justify-content: space-between;
+  align-items: center;
+  /* --header-h is shared with the conversation header and the tools panel so
+     all three top bars sit on one horizon. */
+  height: var(--header-h);
+  flex: 0 0 auto;
+  padding: 0 var(--spacing-md);
+  border-bottom: 1px solid var(--border-subtle);
+}/* A quiet utility control, anchored to the sidebar's own header rather than
+   floating above the navigation. */
+.collapse {
+  background: transparent;
+  border: none;
   cursor: pointer;
-  font-size: 14px;
-  color: white;
-}
-
-.memory:hover,
-.new:hover,
-.collapse:hover,
-.session:hover {
-  background: var(--primary-light);
-  transform: translateY(-2px);
-  box-shadow: var(--shadow-sm);
-  z-index: 1;
-}
-
-.memory.active {
-  background: var(--primary-light);
-  box-shadow: var(--shadow-md);
-  font-weight: 600;
-  color: white;
-}
-
-.session-container {
-  flex: 1;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+  padding: var(--spacing-xs) var(--spacing-sm);
+  border-radius: var(--radius-md);
+  transition:
+    background var(--transition-fast),
+    color var(--transition-fast);
+}.collapse:hover {
+  background: var(--primary-dark);
+  color: var(--text-primary);
+}/*
+ * Navigation items and chat rows share one geometry and one resting state —
+ * transparent — so the hierarchy reads top to bottom rather than by which
+ * rows happen to be filled.
+ */
+.nav-item,
+.session-select {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  min-height: var(--control-h);
+  padding: 0 var(--spacing-sm);
+  border: none;
+  border-radius: var(--radius-md);
+  background: transparent;
+  cursor: pointer;
+  font-size: var(--fs-base);
+  font-weight: 400;
+  color: var(--text-secondary);
+  text-align: left;
+  text-decoration: none;
   white-space: nowrap;
+  overflow: hidden;
   text-overflow: ellipsis;
-  padding-right: 4px;
-  overflow-y: auto;
-}
+  transition:
+    background var(--transition-fast),
+    color var(--transition-fast);
+}/* No outline: New Chat is a destination like Tools and Models, and boxing one
+   row of a list makes the list look inconsistent rather than making that row
+   important. */
 
+.nav-item:hover,
+.session-select:hover {
+  background: var(--primary-dark);
+  color: var(--text-primary);
+}/* The selected row: a single slightly stronger fill, no shadow, no border. */
+.nav-item.active,
+.session.active .session-select {
+  background: var(--primary-light);
+  color: var(--text-primary);
+  font-weight: 500;
+}.section-label {
+  padding: var(--spacing-md) var(--spacing-sm) var(--spacing-xs);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}.session-container {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}/* Rows sit flush against each other: tight vertical rhythm, no per-row fill,
+   border or gap. */
 .session {
   position: relative;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 10px 12px;
-  margin-bottom: 8px;
-  cursor: pointer;
-  border-radius: 6px;
-  background: var(--primary-dark);
-  color: white;
-  transition: background 0.2s;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-primary);
   min-width: 0;
-}
-
-.session-content {
+}.session-title {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}.session-content {
   flex: 1;
   min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  padding-right: 4px;
-}
-
-.session-content span {
-  display: block;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.session input {
+  padding: var(--spacing-xs);
+}.session input {
   width: 100%;
-  background: #444;
-  color: white;
-  padding: 2px 4px;
-  border-radius: 4px;
-  border: none;
-}
+  min-height: var(--control-h-sm);
+  background: var(--secondary-dark);
+  color: var(--text-primary);
+  padding: 0 var(--spacing-sm);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-color);
+}.empty {
+  padding: var(--spacing-sm);
+  color: var(--text-muted);
+  font-size: var(--fs-md);
+}.empty p {
+  margin: 0;
+}/* ============================================================ */
+/* COLLAPSED RAIL */
+/* ============================================================ */
 
-.session.active {
-  background: var(--primary-light);
-  box-shadow: var(--shadow-md);
-  font-weight: 600;
-  color: white;
-}
-
-.session input:focus {
-  box-shadow: var(--shadow-sm);
-}
-
-.empty {
-  text-align: center;
-  padding: 24px;
-  color: #ffffff;
-}
+/*
+ * Collapsed narrows the rail but keeps every destination present and labelled.
+ * Only the per-row overflow menu goes, because it has nowhere to sit at this
+ * width; the same actions stay reachable from the expanded rail.
+ */
+.sidebar.collapsed .menu-container,
+.sidebar.collapsed .empty {
+  display: none;
+}.sidebar.collapsed .nav-item,
+.sidebar.collapsed .session-select {
+  font-size: var(--fs-sm);
+}.sidebar.collapsed .section-label {
+  padding-left: var(--spacing-xs);
+  padding-right: var(--spacing-xs);
+}/* ============================================================ */
+/* DRAG AND DROP */
+/* ============================================================ */
 
 .cdk-drag-preview {
   box-sizing: border-box;
-  border-radius: 6px;
-  box-shadow:
-    0 5px 5px -3px rgba(0, 0, 0, 0.2),
-    0 8px 10px 1px rgba(0, 0, 0, 0.14),
-    0 3px 14px 2px rgba(0, 0, 0, 0.12);
+  border-radius: var(--radius-md);
   background: var(--primary-light);
   display: flex;
   align-items: center;
-  padding: 10px 12px;
-  color: white;
-}
-
-.cdk-drag-placeholder {
+  padding: var(--spacing-sm);
+  color: var(--text-primary);
+}.cdk-drag-placeholder {
   opacity: 0.3;
-}
-
-.cdk-drag-animating {
+}.cdk-drag-animating {
   transition: transform 250ms cubic-bezier(0, 0, 0.2, 1);
-}
-
-.session-container.cdk-drop-list-dragging .session:not(.cdk-drag-placeholder) {
+}.session-container.cdk-drop-list-dragging .session:not(.cdk-drag-placeholder) {
   transition: transform 250ms cubic-bezier(0, 0, 0.2, 1);
-}
+}/* ============================================================ */
+/* ROW MENU */
+/* ============================================================ */
 
 .menu-container {
   position: relative;
   flex-shrink: 0;
   display: flex;
   align-items: center;
-}
-
+}/*
+ * A word rather than a symbol. It stays out of the way until the row is
+ * hovered or the control is focused, but focus-within and the open state keep
+ * it present for a keyboard user.
+ */
 .menu-trigger {
   background: transparent;
   border: none;
-  color: white;
+  color: var(--text-muted);
   cursor: pointer;
-  padding: 4px 8px;
-}
-
-.menu-trigger:hover {
-  color: white;
-}
-
-.menu-dropdown {
+  font-size: var(--fs-sm);
+  min-height: var(--control-h-sm);
+  padding: 0 var(--spacing-sm);
+  border-radius: var(--radius-md);
+  opacity: 0;
+  transition:
+    opacity var(--transition-fast),
+    color var(--transition-fast);
+}.session:hover .menu-trigger,
+.session.menu-open .menu-trigger,
+.menu-trigger:focus-visible {
+  opacity: 1;
+}.menu-trigger:hover {
+  color: var(--text-primary);
+}.menu-dropdown {
   position: absolute;
   right: 0;
   top: 100%;
-  background: #333;
-  border: 1px solid #444;
-  border-radius: 4px;
-  min-width: 100px;
-  box-shadow: var(--shadow-lg);
-  z-index: 2;
-}
-
-.menu-dropdown button {
+  padding: var(--spacing-xs);
+  background: var(--primary-light);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  min-width: 160px;
+  box-shadow: var(--shadow-mg);
+  z-index: var(--z-dropdown);
+}.menu-dropdown button {
   display: block;
   width: 100%;
-  padding: 8px 12px;
+  min-height: var(--control-h-sm);
+  padding: 0 var(--spacing-sm);
   text-align: left;
   background: transparent;
   border: none;
-  color: white;
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
   cursor: pointer;
-}
-
-.menu-dropdown button:hover {
+  font-size: var(--fs-md);
+}.menu-dropdown button:hover {
   background: var(--primary-lite);
-}
-
+}/* Destructive item keeps its ink on the error tint, since a saturated red
+   cannot reach AA as bare text on this panel. */
 .menu-dropdown button.delete-opt {
-  color: red;
-}
-
+  color: var(--error-color);
+}.menu-dropdown button.delete-opt:hover,
 .delete-opt.confirming {
-  background: var(--error-color);
-  color: white;
+  background: var(--error-bg);
+  color: var(--error-color);
+}.delete-opt.confirming {
+  font-weight: 600;
+}/* The rows are inset from the region's edges; the header is not. */
+.primary-nav,
+.session-container,
+.section-label {
+  padding-left: var(--spacing-sm);
+  padding-right: var(--spacing-sm);
+}.primary-nav {
+  display: flex;
+  flex-direction: column;
+  padding-top: var(--spacing-sm);
+}.sidebar-header .brand {
+  font-size: var(--fs-lg);
+  font-weight: 600;
+  letter-spacing: -0.2px;
+  color: var(--text-primary);
+  margin-right: auto;
+}/* Collapsed, the control is the only thing in the header and centres itself. */
+.sidebar-header .collapse {
+  margin-left: auto;
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+  background: transparent;
+  border: none;
+  padding: 0 var(--spacing-xs);
+  cursor: pointer;
+}.sidebar-header .collapse:hover {
+  color: var(--text-primary);
+}/* "More" is a word, not a glyph: give it room rather than a near-square box. */
+.menu-trigger {
+  width: auto;
+  padding: 0 var(--spacing-sm);
 }

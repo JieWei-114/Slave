@@ -21,6 +21,13 @@ import { MemoryApi } from '../../memory/service/memory.api';
 import { RulesApiService } from '../../rules/service/rules.api';
 import { DEFAULT_RULES, type RulesConfig } from '../../rules/service/rules.model';
 
+/**
+ * The id the chat route falls back to when it has none of its own. It never
+ * exists on the server: it stands for "a new, unsaved conversation".
+ */
+export const NEW_SESSION_ID = 'default';
+
+
 @Injectable({ providedIn: 'root' })
 export class ChatStore {
   private chatApi = inject(ChatApi);
@@ -77,14 +84,7 @@ export class ChatStore {
 
   // Feature availability flags
   readonly hasMemory = signal<boolean>(false);
-  readonly hasFile = signal<boolean>(false);
 
-  /**
-   * Computed Signals
-   */
-
-  // Convert sessions dictionary to array for iteration
-  readonly sessionList = computed(() => Object.values(this.sessions()));
   readonly sessionIds = computed(() => Object.keys(this.sessions()));
 
   // Get the currently active session
@@ -109,8 +109,6 @@ export class ChatStore {
   // Empty state check for showing welcome screen
   readonly isEmpty = computed(() => !this.hasMessages() && !this.loading());
 
-  // Can only send if not loading and session exists
-  readonly canSendMessage = computed(() => !this.loading() && this.currentSessionId() !== null);
 
   // Index of the first message after the latest topic break (-1 if no break).
   // If the break is after every message (fresh break), the divider goes at
@@ -329,18 +327,6 @@ export class ChatStore {
     this.lastMessageMetadata.set(metadata);
   }
 
-  /**
-   * Check if the session has stored memories
-   * Updates hasMemory flag to enable/disable memory source
-   */
-  checkMemoryAvailability(sessionId: string): void {
-    this.memoryApi.getMemories(sessionId).subscribe({
-      next: (memories: any[]) => {
-        this.hasMemory.set(memories.length > 0);
-      },
-      error: () => this.hasMemory.set(false),
-    });
-  }
 
   /**
    * Load all chat sessions from backend
@@ -437,6 +423,19 @@ export class ChatStore {
 
     // Unknown id (happens with URL navigation): try to fetch it from the
     // backend first; only fall back to a temp stub if it doesn't exist there.
+    //
+    // NEW_SESSION_ID is the exception. It is the placeholder the chat route
+    // uses when it has no id of its own, so by definition the server has
+    // nothing under it — probing for it would answer 404 on every cold start
+    // and use a failed request as control flow.
+    if (!session && id === NEW_SESSION_ID) {
+      this.sessions.update((s: Record<string, ChatSession>) => ({
+        ...s,
+        [id]: { id, title: 'New chat', messages: [], isTemp: true },
+      }));
+      return;
+    }
+
     if (!session) {
       this.chatApi.getSessionbyId(id).subscribe({
         next: (fullSession: ChatSession) => {
@@ -1003,27 +1002,5 @@ export class ChatStore {
     });
   }
 
-  /* ============================
-   *  Helpers
-   * ============================ */
 
-  private pushUserMessage(id: string, content: string) {
-    this.sessions.update((s: Record<string, ChatSession>) => ({
-      ...s,
-      [id]: {
-        ...s[id],
-        messages: [...s[id].messages, this.createMessage('user', content)],
-      },
-    }));
-  }
-
-  private pushAssistantMessage(id: string, content: string) {
-    this.sessions.update((s: Record<string, ChatSession>) => ({
-      ...s,
-      [id]: {
-        ...s[id],
-        messages: [...s[id].messages, this.createMessage('assistant', content)],
-      },
-    }));
-  }
 }

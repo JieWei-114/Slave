@@ -19,8 +19,6 @@ export interface ClientConfig {
 
 @Injectable({ providedIn: 'root' })
 export class AppConfigService {
-  // Application metadata
-  readonly appName = 'Slave';
 
   /**
    * True when running inside the Tauri desktop shell.

@@ -33,48 +33,61 @@ else:
     )
 
 
+# Words that are capitalised in ordinary prose without naming anything. Kept as
+# explicit sets rather than suffix patterns: suffix guessing cannot tell a
+# nationality from a country, so `-an` discarded Iran, Japan, Sudan and Taiwan,
+# and a substring test for 'net'/'line'/'hub' discarded Netflix, Caroline and
+# Hubble. An entity wrongly discarded here is never validated at all, which is
+# the failure mode that quietly disarms the factual guard.
+_NATIONALITIES = {
+    'american', 'british', 'english', 'french', 'german', 'italian', 'spanish',
+    'portuguese', 'dutch', 'belgian', 'swiss', 'austrian', 'polish', 'czech',
+    'russian', 'ukrainian', 'greek', 'turkish', 'chinese', 'japanese', 'korean',
+    'indian', 'pakistani', 'vietnamese', 'thai', 'malaysian', 'indonesian',
+    'filipino', 'australian', 'canadian', 'mexican', 'brazilian', 'argentinian',
+    'african', 'european', 'asian', 'nordic', 'scandinavian', 'arab', 'arabic',
+    'israeli', 'egyptian', 'nigerian', 'kenyan', 'ethiopian', 'moroccan',
+    'irish', 'scottish', 'welsh', 'danish', 'swedish', 'norwegian', 'finnish',
+    'western', 'eastern', 'northern', 'southern',
+}
+_DAYS = {'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'}
+_MONTHS = {
+    'january', 'february', 'march', 'april', 'may', 'june', 'july',
+    'august', 'september', 'october', 'november', 'december',
+}
+# Generic product/platform nouns that carry no factual claim on their own.
+_GENERIC_TECH = {
+    'internet', 'web', 'website', 'websites', 'email', 'e-mail', 'online',
+    'app', 'apps', 'software', 'hardware', 'server', 'servers', 'database',
+    'browser', 'computer', 'phone', 'mobile', 'desktop', 'cloud',
+}
+_SENTENCE_STARTERS = {
+    'the', 'this', 'that', 'these', 'those', 'a', 'an', 'i', 'it', 'they',
+    'we', 'you', 'he', 'she', 'there', 'here', 'and', 'but', 'or', 'so',
+    'if', 'when', 'while', 'however', 'also', 'yes', 'no', 'ok', 'okay',
+}
+
+
 def is_common_word(word: str) -> bool:
     """
-    Check if word is a common/generic term that shouldn't be flagged.
-    Uses pattern matching instead of exhaustive lists.
+    Whether a capitalised token is ordinary prose rather than a named thing.
 
+    Membership tests only. Any word not on a list is treated as a real entity,
+    so the cost of an omission is one extra entity to verify, while the cost of
+    a wrong match is an entity that is never checked at all.
     """
-    word_lower = word.lower()
+    word_lower = word.lower().strip()
 
-    # Pattern 1: Single capital letter (A, I, etc.)
-    if len(word) == 1:
+    if len(word_lower) <= 1:
         return True
 
-    # Pattern 2: Ends with common suffixes (likely adjectives/nationalities)
-    common_suffixes = ('ian', 'ish', 'ese', 'ean', 'an', 'ern')
-    if any(word_lower.endswith(suffix) for suffix in common_suffixes):
-        return True  # American, British, Japanese, European, etc.
-
-    # Pattern 3: Days of week (pattern: ends with 'day')
-    if word_lower.endswith('day'):
-        return True
-
-    # Pattern 4: Months (pattern: length 3-9, ends with common month patterns)
-    if len(word) >= 3 and any(
-        word_lower.endswith(pattern)
-        for pattern in ('uary', 'rch', 'il', 'ay', 'une', 'uly', 'ust', 'ber')
-    ):
-        return True
-
-    # Pattern 5: Common tech/web terms (pattern: lowercase in context is common)
-    tech_patterns = ('net', 'web', 'mail', 'site', 'line', 'book', 'tube', 'hub')
-    if any(pattern in word_lower for pattern in tech_patterns):
-        return True
-
-    # Pattern 6: Programming languages (pattern: ends with common PL patterns)
-    if any(word_lower.endswith(pattern) for pattern in ('script', 'thon', 'lang')):
-        return True
-
-    # Pattern 7: Common sentence starters (very short + high frequency)
-    if word in {'The', 'This', 'That', 'These', 'Those', 'A', 'An', 'I'}:
-        return True
-
-    return False
+    return (
+        word_lower in _NATIONALITIES
+        or word_lower in _DAYS
+        or word_lower in _MONTHS
+        or word_lower in _GENERIC_TECH
+        or word_lower in _SENTENCE_STARTERS
+    )
 
 
 def extract_entities_pattern_based(text: str) -> list[str]:
@@ -186,71 +199,101 @@ def extract_entities(text: str) -> list[str]:
     return entities
 
 
+def _singular(word: str) -> str:
+    """Best-effort singular form, for matching across an inflection."""
+    for suffix, replacement in (('ies', 'y'), ('es', ''), ('s', '')):
+        if word.endswith(suffix) and len(word) - len(suffix) >= 3:
+            return word[: -len(suffix)] + replacement
+    return word
+
+
+def _word_in(needle: str, haystack_lower: str) -> bool:
+    """
+    Word-boundary match, tolerant of plurals in either direction.
+
+    Inflection has to be handled on both sides: the answer may say "Reports"
+    where the source says "report", or the reverse. Only whole words count —
+    unanchored matching is what made this verify "Microsoft" against
+    "microphone".
+    """
+    if not needle:
+        return False
+    forms = {needle, _singular(needle)}
+    # company -> companies, city -> cities: the y/ies pair needs its own form
+    # because it is not a plain suffix addition.
+    if needle.endswith('y') and len(needle) > 3:
+        forms.add(needle[:-1] + 'ies')
+    for form in forms:
+        if not form:
+            continue
+        stem = re.escape(form)
+        if re.search(rf"\b{stem}(?:s|es|'s)?\b", haystack_lower):
+            return True
+    return False
+
+
 def is_entity_in_context(entity: str, context: str) -> bool:
     """
-    Check if entity appears in context using fuzzy matching.
-    Handles: case-insensitive, partial matches, plurals.
-    """
-    entity_lower = entity.lower()
-    context_lower = context.lower()
+    Whether an entity from the answer is supported by the context.
 
-    # Strategy 1: Exact match
-    if entity_lower in context_lower:
+    Every test is anchored at word boundaries. Naked substring matching was the
+    reason this returned True far too often: a 5-character prefix verified
+    "Microsoft" against the word "microphone" and "Brandon" against "brand",
+    and a multi-word entity was accepted when any single word of it appeared,
+    so "Microsoft Azure" was verified by an unrelated mention of "azure".
+    A guard that verifies almost everything is the same as no guard.
+    """
+    entity_lower = entity.lower().strip()
+    context_lower = context.lower()
+    if not entity_lower:
+        return False
+
+    # The whole entity, as words.
+    if _word_in(entity_lower, context_lower):
         return True
 
-    # Strategy 2: Multi-word entity - check if ANY significant word appears
-    parts = entity_lower.split()
+    parts = [p for p in entity_lower.split() if len(p) > 3]
     if len(parts) > 1:
-        significant_parts = [p for p in parts if len(p) > 3]
-        if any(part in context_lower for part in significant_parts):
+        # Every significant word has to be present. "Steven Fauci" is not
+        # supported by a source that only mentions some other Steven.
+        if all(_word_in(p, context_lower) for p in parts):
             return True
 
-    # Strategy 3: Stem matching (handles plurals/tenses)
-    # "company" vs "companies", "running" vs "run"
-    if len(entity_lower) > 5:
-        stem = entity_lower[:5]
-        if stem in context_lower:
-            return True
-
-    # Strategy 4: Check if entity is acronym expansion in context
-    # "FBI" in context, "Federal Bureau Investigation" in answer
-    if len(entity) > 10:
+    # An acronym in the context standing in for the spelled-out name.
+    if len(entity_lower.split()) > 1:
         words = entity_lower.split()
         acronym = ''.join(w[0] for w in words if len(w) > 2)
-        if acronym and acronym in context_lower:
+        if len(acronym) >= 2 and _word_in(acronym, context_lower):
             return True
 
     return False
 
 
-def validate_entities(
-    answer: str, context_blocks: list[str] | None = None, factual_blocks: list[str] | None = None
-) -> list[str]:
+def validate_entities(answer: str, factual_blocks: list[str] | None = None) -> list[str]:
     """
-    Return entities from answer NOT found in FACTUAL context only.
+    Return entities from the answer that are not found in the FACTUAL context.
 
+    Only file, memory and web blocks count as factual. History and follow-up
+    context are deliberately excluded: they carry confidence 0.0 and an entity
+    appearing there is not evidence of anything.
+
+    With no factual context the answer is not making a sourced claim, so there
+    is nothing to verify and the result is empty. Reporting every entity as
+    unverified here would put an ordinary greeting at the highest factual risk
+    and cap its confidence, which is the guard crying wolf on the one case it
+    has no opinion about.
     """
     entities = extract_entities(answer)
     if not entities:
         return []
 
-    # Use FACTUAL blocks if provided
-    # This ensures we ONLY validate against file, memory, web
-    # and NEVER against history or follow-up (which are contextual only)
-    context_text = None
+    if not factual_blocks:
+        logger.debug('No factual context: entity validation not applicable')
+        return []
 
-    if factual_blocks:
-        context_text = '\n\n'.join(factual_blocks)
-        logger.debug('Using FACTUAL blocks for validation (len=%s)', len(context_text))
-    elif context_blocks:
-        context_text = '\n\n'.join(context_blocks)
-        logger.debug('Using all context blocks for validation (len=%s)', len(context_text))
-    else:
-        logger.warning('No context blocks provided for entity validation')
-        return entities  # All entities are unverified if no context
-
+    context_text = '\n\n'.join(factual_blocks)
     if not context_text:
-        return entities
+        return []
 
     unverified = []
     for entity in entities:

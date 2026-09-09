@@ -63,6 +63,12 @@ try:
     # File attachments indexes for expiration and retrieval
     file_attachments_collection.create_index([('session_id', 1), ('expires_at', 1)])
     file_attachments_collection.create_index([('session_id', 1), ('uploaded_at', -1)])
+    # This is what actually enforces FILE_ATTACHMENT_EXPIRY_DAYS. The compound
+    # index above only makes expiry queryable; a TTL index has to be
+    # single-field, and `expireAfterSeconds=0` means "delete when the date in
+    # expires_at has passed". Without it, attachments live forever and keep
+    # being injected into every prompt for their session.
+    file_attachments_collection.create_index('expires_at', expireAfterSeconds=0)
 
     # Message vector indexes for semantic history lookup
     message_vectors_collection.create_index([('id', 1)], unique=True)
