@@ -1,0 +1,214 @@
+import type { Access, Attempt, Chat, Command, Item, Notice, Spent, ToolStatus, Usage } from './types';
+
+export interface Thread {
+  /** Which turn it starts with, when the earlier ones are not known. */
+  first?: number;
+  items: Item[];
+  running: boolean;
+  /** What the agent is busy with, while nothing else comes. */
+  status?: string;
+}
+
+/** The open chat. */
+export interface View extends Thread {
+  chat: Chat;
+  /** Its folder is closed to agents that need the internet. */
+  access: Access;
+  /** The helpers whose steps are known, by their chat. */
+  members: Record<string, Thread>;
+}
+
+function step<T extends Thread>(thread: T, notice: Notice): T {
+  switch (notice.type) {
+    case 'running':
+      return { ...thread, running: notice.running, status: undefined };
+    case 'status':
+      return { ...thread, status: notice.text };
+    case 'usage':
+    case 'spent':
+    case 'exam':
+    case 'planned':
+    case 'phone':
+    case 'logged':
+      return thread;
+    case 'item': {
+      const at = thread.items.findIndex((item) => item.id === notice.item.id);
+      const items = at < 0 ? [...thread.items, notice.item] : thread.items.with(at, notice.item);
+      return { ...thread, items, status: undefined };
+    }
+    case 'delta': {
+      const at = thread.items.findIndex((item) => item.id === notice.id);
+      const old = thread.items[at] ?? { id: notice.id, kind: 'text' as const, text: '' };
+      const item = { ...old, text: old.text + notice.text };
+      const items = at < 0 ? [...thread.items, item] : thread.items.with(at, item);
+      return { ...thread, status: undefined, items };
+    }
+  }
+}
+
+export function apply(view: View, notice: Notice): View {
+  if (notice.chat !== view.chat.id) {
+    const member = view.members[notice.chat];
+    if (!member) return view;
+    return { ...view, members: { ...view.members, [notice.chat]: step(member, notice) } };
+  }
+  if (notice.type === 'usage') return { ...view, chat: { ...view.chat, usage: notice.usage } };
+  if (notice.type === 'spent') return { ...view, chat: { ...view.chat, spent: notice.spent } };
+  const next = step(view, notice);
+  // a helper is announced before its first step, so nothing of it is missed
+  const added = notice.type === 'item' ? notice.item.member : undefined;
+  if (added?.status !== 'running' || view.members[added.chat]) return next;
+  return { ...next, members: { ...next.members, [added.chat]: { first: added.turn, items: [], running: false } } };
+}
+
+/** What a helper did for one of the questions it was given, if that is known. */
+export function turnOf(thread: Thread | undefined, turn: number): Item[] | undefined {
+  if (!thread) return undefined;
+  const starts = thread.items.flatMap((item, at) => (item.kind === 'user' ? [at] : []));
+  const n = turn - (thread.first ?? 1);
+  if (n < 0) return undefined;
+  return starts[n] === undefined ? [] : thread.items.slice(starts[n], starts[n + 1]);
+}
+
+export const add = (a: Spent, b: Spent): Spent => ({
+  fresh: a.fresh + b.fresh,
+  cached: a.cached + b.cached,
+  written: a.written + b.written,
+});
+
+const asks = (thread: Thread) => thread.items.some((i) => i.tool?.status === 'waiting');
+
+/** Something waits for the user's yes, from the agent or one of its helpers. */
+export const waits = (view: View) => asks(view) || Object.values(view.members).some(asks);
+
+export type LineKind = 'add' | 'del' | 'hunk' | 'file' | 'same';
+
+/** A diff's lines with what each one is. A line of content that starts like a header is not one. */
+export function diffLines(diff: string): { kind: LineKind; text: string }[] {
+  const lines = diff.replace(/\n+$/, '').split('\n');
+  let inHunk = false;
+  const kinds = lines.map((text) => {
+    const kind: LineKind =
+      !inHunk && (text.startsWith('--- ') || text.startsWith('+++ '))
+        ? 'file'
+        : text.startsWith('*** ')
+          ? 'file'
+          : text.startsWith('@@')
+            ? 'hunk'
+            : text.startsWith('+')
+              ? 'add'
+              : text.startsWith('-')
+                ? 'del'
+                : 'same';
+    if (kind !== 'file') inHunk = true;
+    else if (text.startsWith('*** ')) inHunk = false;
+    return { kind, text };
+  });
+  return kinds.filter((line) => line.text !== '\\ No newline at end of file');
+}
+
+export const statusText: Record<ToolStatus, string> = {
+  running: 'Running',
+  waiting: 'Waiting for you',
+  done: 'Done',
+  failed: 'Failed',
+  denied: 'Not allowed',
+};
+
+export function tokens(n: number): string {
+  if (n >= 1_000_000) return `${+(n / 1_000_000).toFixed(1)}M`;
+  return n >= 1000 ? `${Math.round(n / 1000)}k` : String(n);
+}
+
+/** `/name more` becomes the command's text, and what the user added to it. */
+export function expand(message: string, commands: Command[]): string {
+  const [, name, more] = /^\/(\S+)\s*([\s\S]*)$/.exec(message.trim()) ?? [];
+  const command = commands.find((c) => c.name === name?.toLowerCase());
+  if (!command) return message;
+  return more ? `${command.text}\n\n${more}` : command.text;
+}
+
+export type Limit = Usage['limits'][number];
+
+/** A limit as it stands now: what was heard before it started again does not hold any more. */
+export const usedNow = (limit: Limit, now: number) =>
+  limit.resets_at !== null && limit.resets_at * 1000 <= now ? 0 : Math.round(limit.used_percent);
+
+/** The limit that will be reached first. */
+export function tightest(limits: Limit[], now: number): Limit | undefined {
+  return limits.reduce<Limit | undefined>(
+    (most, l) => (!most || usedNow(l, now) > usedNow(most, now) ? l : most),
+    undefined,
+  );
+}
+
+/** How long from now, in its two largest units. */
+export function until(seconds: number, now: number): string {
+  const minutes = Math.max(0, Math.round((seconds * 1000 - now) / 60_000));
+  const [d, h, m] = [Math.floor(minutes / 1440), Math.floor((minutes % 1440) / 60), minutes % 60];
+  return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m`;
+}
+
+export const sum = (rows: { spent: Spent }[]) =>
+  rows.reduce((all, row) => add(all, row.spent), { fresh: 0, cached: 0, written: 0 });
+
+/** Steps that only looked or ran, and ended well, one after another: they are shown as one line. */
+export function grouped(items: Item[]): (Item | Item[])[] {
+  const quiet = (i: Item) => i.tool?.status === 'done' && i.tool.action !== 'edit';
+  const rows: (Item | Item[])[] = [];
+  for (let from = 0; from < items.length; ) {
+    let to = from;
+    while (to < items.length && quiet(items[to]!)) to++;
+    if (to - from > 2) rows.push(items.slice(from, to));
+    else rows.push(...items.slice(from, (to = Math.max(to, from + 1))));
+    from = to;
+  }
+  return rows;
+}
+
+/** What a group of steps did: "Looked 4 times, ran 2 commands". */
+export function summary(items: Item[]): string {
+  const count = (action: string) => items.filter((i) => i.tool?.action === action).length;
+  const [read, ran, other] = [count('read'), count('run'), count('other')];
+  const parts = [
+    read && `looked ${read} time${read > 1 ? 's' : ''}`,
+    ran && `ran ${ran} command${ran > 1 ? 's' : ''}`,
+    other && `used ${other} tool${other > 1 ? 's' : ''}`,
+  ].filter(Boolean);
+  const text = parts.join(', ');
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+export const ACCESS: Record<Access, { name: string; about: string }> = {
+  all: { name: 'All agents', about: 'Claude, Codex and the ones on this Mac. What they read is sent to their company.' },
+  local: { name: 'This Mac only', about: 'Only agents that run on this Mac, without internet. Nothing leaves it.' },
+  none: { name: 'Nobody', about: 'No agent can read, change or run anything in it.' },
+};
+
+/** A path as people write it. */
+export const home = (path: string) => path.replace(/^\/Users\/[^/]+/, '~');
+
+export interface Score {
+  passed: number;
+  tried: number;
+  /** It broke off: says nothing about how good the agent is. */
+  errors: number;
+  /** On average, over what was tried. */
+  ms: number;
+  spent: Spent;
+}
+
+export function score(attempts: Attempt[]): Score {
+  const tried = attempts.filter((a) => a.mark !== 'error');
+  const n = Math.max(tried.length, 1);
+  const all = tried.reduce((sum, a) => add(sum, a.spent), { fresh: 0, cached: 0, written: 0 });
+  return {
+    passed: tried.filter((a) => a.mark === 'passed').length,
+    tried: tried.length,
+    errors: attempts.length - tried.length,
+    ms: tried.reduce((sum, a) => sum + a.ms, 0) / n,
+    spent: { fresh: Math.round(all.fresh / n), cached: Math.round(all.cached / n), written: Math.round(all.written / n) },
+  };
+}
+
+export const folderName = (path: string) => path.split('/').filter(Boolean).at(-1) ?? path;

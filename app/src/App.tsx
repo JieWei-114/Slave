@@ -1,0 +1,258 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { api, onNotice, pickFolder } from './bridge';
+import { ActivityPage } from './ActivityPage';
+import { AgentsPage } from './AgentsPage';
+import { ChatView } from './ChatView';
+import { ExercisesPage } from './ExercisesPage';
+import { FoldersPage } from './FoldersPage';
+import { PhonePage } from './PhonePage';
+import { RulesPage } from './RulesPage';
+import { SchedulePage } from './SchedulePage';
+import { SettingsPage } from './SettingsPage';
+import { type Page, SetupTabs, SideIcon, Sidebar } from './Sidebar';
+import { apply, type View } from './state';
+import type { Agent, Chat, Command, Rule } from './types';
+import { UsagePage } from './UsagePage';
+
+export function App() {
+  const [agents, setAgents] = useState<Agent[]>([]);
+  const [chats, setChats] = useState<Chat[]>([]);
+  const [busy, setBusy] = useState<Set<string>>(new Set());
+  const [view, setView] = useState<View | null>(null);
+  const [rules, setRules] = useState<Rule[]>([]);
+  const [page, setPage] = useState<Page>('chat');
+  const [commands, setCommands] = useState<Command[]>([]);
+  /** Moves on with every step of the exercises and all planned work. */
+  const [beat, setBeat] = useState(0);
+  /** What a search led to. */
+  const [target, setTarget] = useState('');
+  const [error, setError] = useState('');
+  const [hidden, setHidden] = useState(() => localStorage.getItem('sidebar') === 'hidden');
+  const wanted = useRef('');
+
+  useEffect(() => localStorage.setItem('sidebar', hidden ? 'hidden' : 'shown'), [hidden]);
+  useEffect(() => {
+    const toggle = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'b') return;
+      e.preventDefault();
+      setHidden((h) => !h);
+    };
+    document.addEventListener('keydown', toggle);
+    return () => document.removeEventListener('keydown', toggle);
+  }, []);
+
+  const run = useCallback(async (work: () => Promise<unknown>) => {
+    setError('');
+    try {
+      await work();
+    } catch (e) {
+      setError(String(e));
+    }
+  }, []);
+
+  const open = useCallback(
+    (id: string) =>
+      run(async () => {
+        wanted.current = id;
+        const next = await api.open(id);
+        // another chat was picked while this one was loading
+        if (wanted.current === id) setView(next);
+      }),
+    [run],
+  );
+
+  useEffect(() => {
+    let closed = false;
+    let close = () => {};
+    void run(async () => {
+      const off = await onNotice((notice) => {
+        if (notice.type === 'exam' || notice.type === 'planned' || notice.type === 'phone' || notice.type === 'logged') {
+          setBeat((n) => n + 1);
+          if (notice.type === 'planned') void run(async () => setChats(await api.chats()));
+          return;
+        }
+        setView((v) => v && apply(v, notice));
+        if (notice.type !== 'running') return;
+        setBusy((old) => {
+          const next = new Set(old);
+          if (notice.running) next.add(notice.chat);
+          else next.delete(notice.chat);
+          return next;
+        });
+      });
+      if (closed) return off();
+      close = off;
+      // which agents are installed takes the user's shell some seconds to tell
+      const agentsKnown = run(async () => setAgents(await api.agents()));
+      const [chatList, ruleList, commandList] = await Promise.all([
+        api.chats(),
+        api.rules(),
+        api.commands(),
+      ]);
+      setRules(ruleList);
+      setCommands(commandList);
+      setChats(chatList);
+      const latest = chatList.find((c) => !c.parent);
+      if (latest) await open(latest.id);
+      await agentsKnown;
+    });
+    return () => {
+      closed = true;
+      close();
+    };
+  }, [open, run]);
+
+  const show = (id: string, item?: string) => {
+    setPage('chat');
+    setTarget(item ?? '');
+    void open(id);
+  };
+
+  /** With the agent that was used there last. */
+  const create = (project?: string) =>
+    run(async () => {
+      const folder = project ?? (await pickFolder());
+      if (!folder) return;
+      const own = chats.filter((c) => !c.parent);
+      // one that nothing was said in yet will do
+      const empty = own.find((c) => c.project === folder && !c.title);
+      if (empty) return show(empty.id);
+      const last = own.find((c) => c.project === folder)?.agent ?? own[0]?.agent;
+      const known = await api.agents();
+      const agent = known.find((a) => a.id === last && a.installed) ?? known.find((a) => a.installed);
+      if (!agent) throw 'No agent is installed. See Settings.';
+      const chat = await api.create(folder, agent.id);
+      setPage('chat');
+      setChats(await api.chats());
+      await open(chat.id);
+    });
+
+  const remove = (id: string) =>
+    run(async () => {
+      await api.remove(id);
+      if (wanted.current === id) {
+        wanted.current = '';
+        setView(null);
+      }
+      setChats(await api.chats());
+    });
+
+  const change = (id: string, agent: string) =>
+    run(async () => {
+      await api.switch(id, agent);
+      setChats(await api.chats());
+      await open(id);
+    });
+
+  const setTeam = (id: string, team: string[]) =>
+    run(async () => {
+      await api.team(id, team);
+      await open(id);
+    });
+
+  const showMember = (id: string) =>
+    run(async () => {
+      const { items, running } = await api.open(id);
+      setView((v) => v && { ...v, members: { ...v.members, [id]: { items, running } } });
+    });
+
+  const send = async (text: string, discuss: boolean) => {
+    if (!view) return false;
+    let sent = false;
+    await run(async () => {
+      await (discuss ? api.discuss : api.send)(view.chat.id, text);
+      sent = true;
+      setChats(await api.chats());
+    });
+    return sent;
+  };
+
+  return (
+    <div className={`app${hidden ? ' wide' : ''}`}>
+      {hidden && (
+        <button className="ghost unhide" title="Show the chats (⌘B)" aria-label="Show the chats" onClick={() => setHidden(false)}>
+          <SideIcon />
+        </button>
+      )}
+      <Sidebar
+        agents={agents}
+        chats={chats.filter((c) => !c.parent)}
+        busy={busy}
+        current={view?.chat.id}
+        page={page}
+        onPage={setPage}
+        onError={setError}
+        onOpen={show}
+        onHide={() => setHidden(true)}
+        onCreate={(project) => create(project ?? view?.chat.project ?? chats[0]?.project)}
+        onFolder={() => create()}
+        onRemove={remove}
+      />
+      <main>
+        {error && (
+          <div className="banner" role="alert">
+            <span>{error}</span>
+            <button className="ghost" onClick={() => setError('')}>
+              Close
+            </button>
+          </div>
+        )}
+        <SetupTabs page={page} onPage={setPage} />
+        {page === 'rules' ? (
+          <RulesPage
+            rules={rules}
+            agents={agents}
+            onSave={(next) => run(async () => setRules(await api.setRules(next)))}
+          />
+        ) : page === 'exercises' ? (
+          <ExercisesPage agents={agents} rules={rules} beat={beat} run={run} />
+        ) : page === 'schedule' ? (
+          <SchedulePage agents={agents} chats={chats} beat={beat} run={run} />
+        ) : page === 'agents' ? (
+          <AgentsPage agents={agents} run={run} onAgents={async () => setAgents(await api.agents())} />
+        ) : page === 'folders' ? (
+          <FoldersPage run={run} />
+        ) : page === 'activity' ? (
+          <ActivityPage run={run} beat={beat} onOpen={show} />
+        ) : page === 'phone' ? (
+          <PhonePage run={run} beat={beat} />
+        ) : page === 'usage' ? (
+          <UsagePage agents={agents} run={run} />
+        ) : page === 'settings' ? (
+          <SettingsPage
+            commands={commands}
+            run={run}
+            onCommands={setCommands}
+          />
+        ) : view ? (
+          <ChatView
+            key={view.chat.id}
+            view={view}
+            agents={agents}
+            rules={rules}
+            commands={commands}
+            target={target}
+            onNew={() => create(view.chat.project)}
+            onPage={setPage}
+            onAgent={(agent) => change(view.chat.id, agent)}
+            onTeam={(team) => setTeam(view.chat.id, team)}
+            onMember={showMember}
+            onSend={send}
+            onDecide={(chat, approval, allow, remember) =>
+              run(() => api.decide(chat, approval, allow, remember))
+            }
+            onStop={() => run(() => api.stop(view.chat.id))}
+          />
+        ) : (
+          <div className="empty">
+            <h1>Slave</h1>
+            <p>Open a folder to begin. An agent reads in it by itself, and writes and runs only what you allow.</p>
+            <button className="primary" onClick={() => create()}>
+              Open folder
+            </button>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}

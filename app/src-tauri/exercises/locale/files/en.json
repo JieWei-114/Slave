@@ -1,0 +1,12 @@
+{
+  "cart.title": "Your cart",
+  "cart.items": "{count, plural, one {# item} other {# items}}",
+  "cart.total": "Total: {amount}",
+  "cart.empty": "Nothing here yet. <a href=\"/shop\">Start shopping</a>",
+  "pay.button": "Pay {amount} with {provider}",
+  "pay.failed": "The payment did not go through. You have not been charged.",
+  "pay.retry": "Try again in {minutes} minutes",
+  "ship.eta": "Arrives between {from} and {to}\nWe will text you at {phone}",
+  "account.greeting": "Welcome back, {name}!",
+  "account.delete": "Delete account"
+}

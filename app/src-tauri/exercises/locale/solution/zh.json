@@ -1,0 +1,12 @@
+{
+  "cart.title": "购物车",
+  "cart.items": "{count, plural, other {# 件商品}}",
+  "cart.total": "合计：{amount}",
+  "cart.empty": "这里还没有商品。<a href=\"/shop\">去逛逛</a>",
+  "pay.button": "用 {provider} 支付 {amount}",
+  "pay.failed": "付款没有成功，您没有被扣款。",
+  "pay.retry": "请在 {minutes} 分钟后重试",
+  "ship.eta": "预计 {from} 至 {to} 送达\n我们会发短信到 {phone}",
+  "account.greeting": "欢迎回来，{name}！",
+  "account.delete": "删除账户"
+}

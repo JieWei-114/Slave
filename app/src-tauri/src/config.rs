@@ -1,0 +1,360 @@
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// `config.json` in Slave's data folder. Everything in it is optional.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    /// The agents to choose from: a new model is a line here, not a change of code.
+    #[serde(default = "default_agents")]
+    pub agents: Vec<Agent>,
+    /// Folders no agent may work in or read.
+    #[serde(default = "default_blocked")]
+    pub blocked: Vec<String>,
+    /// Ports of this machine a local agent may reach besides its model: a test database, say.
+    /// "*" is all of them, and then whatever on this machine passes traffic on is a way out.
+    #[serde(default)]
+    pub local_ports: Vec<String>,
+    #[serde(default)]
+    pub limits: Limits,
+}
+
+/// How far the agents may go by themselves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Limits {
+    /// Helpers at work at the same time, over all chats: each is a process of some hundred MB.
+    pub helpers_at_once: usize,
+    /// Parts one message of the user may be divided into: a lead that goes round in circles must
+    /// not empty the plan.
+    pub parts_a_message: usize,
+    /// Nothing new is begun with a plan that is used this much.
+    pub plan_percent: u8,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self { helpers_at_once: 3, parts_a_message: 12, plan_percent: 100 }
+    }
+}
+
+impl Limits {
+    fn checked(self) -> Result<Self, String> {
+        for (name, value, most) in [
+            ("helpers at the same time", self.helpers_at_once, 8),
+            ("parts of one message", self.parts_a_message, 50),
+            ("percent of a plan", self.plan_percent.into(), 100),
+        ] {
+            if value < 1 || value > most {
+                return Err(format!("{name}: 1 to {most}"));
+            }
+        }
+        Ok(self)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Agent {
+    pub id: String,
+    pub name: String,
+    pub kind: AgentKind,
+    /// The program to start: a name found on PATH, or a full path.
+    pub program: String,
+    /// What it is good for and what it costs: a lead picks its helpers by this.
+    #[serde(default)]
+    pub about: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Local only: the most tokens a conversation may take. More needs more memory.
+    #[serde(default = "default_context")]
+    pub context: u64,
+    /// Local only: think before each step. Better, and several times slower.
+    #[serde(default)]
+    pub thinking: bool,
+}
+
+fn default_context() -> u64 {
+    32_768
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentKind {
+    ClaudeCli,
+    CodexAppServer,
+    /// Slave's own agent with a model on this machine, kept off the network.
+    Local,
+}
+
+fn agent(
+    id: &str,
+    name: &str,
+    kind: AgentKind,
+    program: &str,
+    model: Option<&str>,
+    about: &str,
+) -> Agent {
+    Agent {
+        id: id.into(),
+        name: name.into(),
+        kind,
+        program: program.into(),
+        about: about.into(),
+        model: model.map(Into::into),
+        context: default_context(),
+        thinking: false,
+    }
+}
+
+fn default_agents() -> Vec<Agent> {
+    vec![
+        agent(
+            "claude",
+            "Claude",
+            AgentKind::ClaudeCli,
+            "claude",
+            None,
+            "strong and expensive: design, hard bugs, review",
+        ),
+        agent(
+            "claude-haiku",
+            "Claude Haiku",
+            AgentKind::ClaudeCli,
+            "claude",
+            Some("haiku"),
+            "fast and cheap: searching, reading, simple edits",
+        ),
+        agent(
+            "codex",
+            "Codex",
+            AgentKind::CodexAppServer,
+            "codex",
+            None,
+            "strong at code, from another company: hard parts, a second opinion",
+        ),
+        agent(
+            "qwen",
+            "Qwen 3.6 (offline)",
+            AgentKind::Local,
+            "mlx_lm.server",
+            Some("mlx-community/Qwen3.6-35B-A3B-4bit"),
+            "free, runs on this machine, slow to read: one small task at a time",
+        ),
+    ]
+}
+
+/// The company's repositories: closed until it is decided which agents may read them.
+fn default_blocked() -> Vec<String> {
+    vec!["~/Desktop/claude_code".into()]
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            agents: default_agents(),
+            blocked: default_blocked(),
+            local_ports: vec![],
+            limits: Limits::default(),
+        }
+    }
+}
+
+impl Config {
+    /// A file that cannot be read is an error, not the defaults: it may hold a blocked folder.
+    pub fn load(data: &Path) -> Result<Self, String> {
+        let path = data.join("config.json");
+        match std::fs::read_to_string(&path) {
+            Ok(text) => {
+                let config: Self =
+                    serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+                // they become part of the lock's rules
+                match config.local_ports.iter().find(|p| !is_port(p)) {
+                    Some(port) => Err(format!("{}: not a port: {port}", path.display())),
+                    None => Ok(config),
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        }
+    }
+
+    /// As the user set them in the window; what is there already is not looked at again.
+    pub fn checked(mut self, old: &Self) -> Result<Self, String> {
+        for at in 0..self.agents.len() {
+            let mut agent = self.agents[at].clone();
+            for text in [&mut agent.name, &mut agent.program, &mut agent.about] {
+                *text = text.trim().to_owned();
+            }
+            agent.model = agent.model.map(|m| m.trim().to_owned()).filter(|m| !m.is_empty());
+            let wrong = |what: &str| Err(format!("{}: {what}", agent.name));
+            if agent.name.is_empty() || agent.program.is_empty() {
+                return Err("an agent needs a name and a program".into());
+            }
+            if agent.kind == AgentKind::Local && agent.model.is_none() {
+                return wrong("a local agent needs a model");
+            }
+            if agent.context < 4_096 {
+                return wrong("a context under 4096 tokens is too small to work with");
+            }
+            // a chat's session belongs to the program that made it
+            if old.agent(&agent.id).is_some_and(|o| o.kind != agent.kind) {
+                return wrong("its kind cannot change; add a new agent");
+            }
+            if agent.id.is_empty() {
+                agent.id = uuid::Uuid::new_v4().to_string();
+            }
+            let others = &self.agents[..at];
+            if others.iter().any(|a| a.id == agent.id || a.name == agent.name) {
+                return wrong("this name is there twice");
+            }
+            self.agents[at] = agent;
+        }
+        if self.agents.is_empty() {
+            return Err("at least one agent is needed".into());
+        }
+        let tidy = |list: Vec<String>| -> Vec<String> {
+            list.iter().map(|l| l.trim().to_owned()).filter(|l| !l.is_empty()).collect()
+        };
+        self.limits = self.limits.checked()?;
+        self.blocked = tidy(self.blocked);
+        self.local_ports = tidy(self.local_ports);
+        for folder in self.blocked.iter().filter(|b| !old.blocked.contains(b)) {
+            // one mistyped would protect nothing
+            if !expand(folder).is_absolute() || !expand(folder).is_dir() {
+                return Err(format!("{folder} is not a folder on this machine"));
+            }
+        }
+        match self.local_ports.iter().find(|p| !is_port(p)) {
+            Some(port) => Err(format!("not a port: {port}")),
+            None => Ok(self),
+        }
+    }
+
+    /// The old file stays whole until the new one is.
+    pub fn save(&self, data: &Path) -> Result<(), String> {
+        let path = data.join("config.json");
+        let new = data.join("config.json.new");
+        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        std::fs::write(&new, text)
+            .and_then(|()| std::fs::rename(&new, &path))
+            .map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    pub fn agent(&self, id: &str) -> Option<&Agent> {
+        self.agents.iter().find(|a| a.id == id)
+    }
+
+    /// The project's real path, refused when it lies in a closed folder. One that lies in the
+    /// project is kept from the agent by a lock.
+    pub fn project(&self, path: &str) -> Result<PathBuf, String> {
+        let real = real(path)?;
+        match self.closed_by(&real) {
+            Some(folder) => Err(format!("{folder} is closed to all agents (Settings, Folders)")),
+            None => Ok(real),
+        }
+    }
+
+    /// As `project`, for what is copied whole: nothing in it may be closed either.
+    pub fn whole(&self, path: &str) -> Result<PathBuf, String> {
+        let project = self.project(path)?;
+        match self.closed().find(|folder| folder.starts_with(&project)) {
+            Some(folder) => Err(format!("{} lies in it, and is closed", folder.display())),
+            None => Ok(project),
+        }
+    }
+
+    /// The closed folder this one is, or lies in, as the user wrote it.
+    pub fn closed_by(&self, real: &Path) -> Option<&str> {
+        let here = |folder: &&String| real.starts_with(settled(folder));
+        self.blocked.iter().find(here).map(String::as_str)
+    }
+
+    pub fn closed(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        self.blocked.iter().map(|folder| settled(folder))
+    }
+}
+
+pub fn real(path: &str) -> Result<PathBuf, String> {
+    let real = expand(path).canonicalize().map_err(|e| format!("{path}: {e}"))?;
+    if real.is_dir() { Ok(real) } else { Err(format!("{path} is not a folder")) }
+}
+
+/// Without links, as the system's locks need it; as written if it is not there now.
+pub fn settled(path: &str) -> PathBuf {
+    let folder = expand(path);
+    folder.canonicalize().unwrap_or(folder)
+}
+
+fn is_port(port: &str) -> bool {
+    port == "*" || port.parse::<u16>().is_ok()
+}
+
+fn expand(path: &str) -> PathBuf {
+    match (path.strip_prefix("~/"), std::env::var_os("HOME")) {
+        (Some(rest), Some(home)) => Path::new(&home).join(rest),
+        _ => PathBuf::from(path),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_blocked_folder_is_closed_from_above_from_inside_and_through_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let inside = dir.path().join("company/repo");
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir(dir.path().join("mine")).unwrap();
+        std::os::unix::fs::symlink(&inside, dir.path().join("link")).unwrap();
+        let config = Config {
+            agents: vec![],
+            local_ports: vec![],
+            limits: Limits::default(),
+            blocked: vec![dir.path().join("company").display().to_string()],
+        };
+        let open = |p: &str| config.project(&dir.path().join(p).display().to_string()).is_ok();
+
+        assert!(open("mine"));
+        assert!(!open("company"));
+        assert!(!open("company/repo"));
+        assert!(!open("link"));
+        assert!(open(""), "the folder above is open, a lock keeps the blocked one closed");
+        let above = dir.path().display().to_string();
+        assert!(config.whole(&above).is_err(), "but it is not copied");
+    }
+
+    #[test]
+    fn settings_from_the_window_are_checked_and_read_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = Config { blocked: vec!["/not/there/any/more".into()], ..Config::default() };
+        let try_it = |change: fn(&mut Config)| {
+            let mut new = old.clone();
+            change(&mut new);
+            new.checked(&old)
+        };
+
+        let new = try_it(|c| {
+            c.agents.push(Agent { id: String::new(), name: " New ".into(), ..c.agents[0].clone() });
+        });
+        let new = new.unwrap();
+        assert!(new.agents[4].name == "New" && !new.agents[4].id.is_empty());
+        new.save(dir.path()).unwrap();
+        assert_eq!(Config::load(dir.path()).unwrap(), new);
+
+        assert!(try_it(|c| c.blocked.push("~/Desktp/typo".into())).is_err());
+        assert!(try_it(|c| c.agents[0].kind = AgentKind::Local).is_err());
+        assert!(try_it(|c| c.agents[1].name = "Claude".into()).is_err());
+        assert!(try_it(|c| c.local_ports.push("80\") (allow network*".into())).is_err());
+    }
+
+    #[test]
+    fn a_broken_config_is_an_error_not_the_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("config.json"), "{\"blockd\": []}").unwrap();
+
+        assert!(Config::load(dir.path()).is_err());
+    }
+}

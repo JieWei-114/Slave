@@ -1,0 +1,62 @@
+[package]
+name = "slave"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+default-run = "slave"
+
+[lib]
+name = "slave_core"
+path = "src/lib.rs"
+
+[[bin]]
+name = "slave"
+path = "src/main.rs"
+required-features = ["app"]
+
+# The same backend over local HTTP, for testing the interface in a browser. Never bundled.
+[[bin]]
+name = "devserve"
+path = "src/bin/devserve.rs"
+required-features = ["devserve"]
+
+[features]
+default = ["app"]
+app = ["dep:tauri", "dep:tauri-plugin-dialog"]
+devserve = []
+
+[dependencies]
+ignore = "0.4"
+libc = "0.2"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["stream"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+similar = "2"
+tokio = { version = "1", features = ["io-util", "io-std", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+uuid = { version = "1", features = ["v4"] }
+axum = "0.7"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+sha2 = "0.10"
+tokio-stream = { version = "0.1", features = ["sync"] }
+tauri = { version = "2", optional = true , features = [] }
+tauri-plugin-dialog = { version = "2", optional = true }
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+# have mains of their own: the test program also plays the agent and the model
+[[test]]
+name = "local"
+harness = false
+
+[[test]]
+name = "team"
+harness = false
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.dev]
+debug = "line-tables-only"

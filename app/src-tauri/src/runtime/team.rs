@@ -1,0 +1,691 @@
+//! A team: the chat's agent leads and gives parts of the work to the agents the user picked. The
+//! lead is offered one MCP tool, `delegate`; each task becomes a chat of its own under the lead's,
+//! and only its conclusion goes back, so the lead's context stays small.
+//!
+//! The tool's program is Slave itself (`run_if_asked`), which only passes lines between the lead
+//! and this runtime.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::{mpsc, oneshot};
+
+use super::{Ask, Runtime, end, lock, now};
+use crate::config::AgentKind;
+use crate::rules::{self, Rule};
+use crate::store::Chat;
+use crate::types::{Action, Item, ItemKind, Member, Spent, ToolStatus, Usage};
+
+pub const FLAG: &str = "--team-tool";
+/// As the agents know it: tools of this server are Slave's own.
+pub const SERVER: &str = "team";
+
+const MAX_TASKS: usize = 6;
+/// What the lead is given of one helper's answer.
+const MAX_ANSWER: usize = 8_000;
+
+#[derive(Default)]
+pub(super) struct Team {
+    /// Where the tool reaches this runtime; made with the first lead.
+    socket: tokio::sync::OnceCell<PathBuf>,
+}
+
+impl Drop for Team {
+    fn drop(&mut self) {
+        if let Some(socket) = self.socket.get() {
+            let _ = std::fs::remove_file(socket);
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct Tasks {
+    tasks: Vec<Task>,
+}
+
+#[derive(Deserialize)]
+struct Task {
+    /// One of the user's kinds of work: the rules say who does it.
+    #[serde(default)]
+    work: Option<String>,
+    #[serde(default)]
+    agent: Option<String>,
+    task: String,
+    #[serde(default)]
+    changes: bool,
+    /// Goes on with this helper: its number in the chat, from 1.
+    #[serde(default)]
+    follow_up: Option<usize>,
+}
+
+/// One agent's part, however it came about.
+#[derive(Clone)]
+pub(super) struct Job {
+    pub agent: String,
+    pub shown: String,
+    pub told: String,
+    pub changes: bool,
+    pub follow_up: Option<usize>,
+    pub note: String,
+}
+
+/// A job that is shown under the lead, and not begun.
+pub(super) struct Begun {
+    job: Job,
+    number: usize,
+    name: String,
+    child: Chat,
+    item: Item,
+}
+
+pub(super) struct Outcome {
+    pub agent: String,
+    /// The helper's number in the chat, for a follow-up.
+    pub number: usize,
+    pub name: String,
+    pub status: ToolStatus,
+    pub answer: String,
+}
+
+const CHECK: &str = "You check another assistant's work. Below are the task it was given, its \
+answer, and what it really did as Slave saw it. Test the claims against the files; run the tests \
+if there are any. Look for what is wrong, missing, or done beyond the task, not for matters of \
+taste. Do not change any file. Begin your last message with the one word OK or PROBLEM; after \
+PROBLEM, list each fault with file and line and how you know. Under 3000 characters.";
+
+const LOOK: &str = "Do not change any file; an edit will be refused.";
+const CHANGE: &str = "Make the change in the files and check that it works.";
+
+fn briefing(task: &Task) -> String {
+    let mode = if task.changes { CHANGE } else { LOOK };
+    if task.follow_up.is_some() {
+        return format!(
+            "{mode} Again, only your last message is seen.\n\nThe task:\n\n{}",
+            task.task
+        );
+    }
+    format!(
+        "You are helping another assistant with one part of its work. {mode} Do only what is \
+asked. Your last message is all it will see, so put the conclusion there, in under 6000 \
+characters: what you found or did, with file paths and line numbers, and what you are not sure \
+of.\n\nThe task:\n\n{}",
+        task.task
+    )
+}
+
+/// Becomes the tool when this process was started as one: lines in, lines out.
+pub fn run_if_asked() {
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() != Some(FLAG) {
+        return;
+    }
+    let done = pass_on(args.next().unwrap_or_default(), args.next().unwrap_or_default());
+    if let Err(e) = &done {
+        eprintln!("{e}");
+    }
+    std::process::exit(i32::from(done.is_err()));
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn pass_on(socket: String, token: String) -> std::io::Result<()> {
+    let (mut from, mut to) = UnixStream::connect(socket).await?.into_split();
+    to.write_all(format!("{token}\n").as_bytes()).await?;
+    // whichever side goes, the other has no more use for this process
+    tokio::select! {
+        done = async { tokio::io::copy(&mut tokio::io::stdin(), &mut to).await } => done.map(drop),
+        done = async {
+            let mut lines = BufReader::new(&mut from).lines();
+            let mut out = tokio::io::stdout();
+            while let Some(line) = lines.next_line().await? {
+                out.write_all(format!("{line}\n").as_bytes()).await?;
+                out.flush().await?;
+            }
+            Ok(())
+        } => done,
+    }
+}
+
+impl Runtime {
+    /// Who may help in a chat. The lead's process starts anew with the next message, to know it.
+    pub fn set_team(&self, id: &str, team: &[String]) -> Result<(), String> {
+        let chat = lock(&self.store).chat(id)?;
+        if chat.parent.is_some() {
+            return Err("a helper has no team of its own".into());
+        }
+        for agent in team {
+            self.agent_for(agent, &chat.project)?;
+        }
+        let mut live = lock(&self.live);
+        if self.busy(&live, id) {
+            return Err("the agent is still working".into());
+        }
+        lock(&self.store).set_team(id, team)?;
+        if let Some(live) = live.remove(id) {
+            end(live.pid);
+        }
+        Ok(())
+    }
+
+    pub fn members(&self, lead: &str) -> Result<Vec<String>, String> {
+        lock(&self.store).members(lead)
+    }
+
+    /// The arguments that give a lead its tool.
+    pub(super) async fn team_args(
+        self: &Arc<Self>,
+        kind: AgentKind,
+        token: &str,
+    ) -> Result<Vec<String>, String> {
+        let socket = self.team.socket.get_or_try_init(|| async { self.listen() }).await?;
+        let program = std::env::current_exe().map_err(|e| e.to_string())?;
+        let args = json!([FLAG, socket, token]);
+        // a helper may take long, and may wait for the user
+        Ok(match kind {
+            AgentKind::ClaudeCli => {
+                let server = json!({ "command": program, "args": args, "timeout": 7_200_000,
+                    "alwaysLoad": true });
+                let servers = json!({ "mcpServers": { SERVER: server } });
+                vec![
+                    format!("--mcp-config={servers}"),
+                    format!("--allowedTools=mcp__{SERVER}__delegate"),
+                ]
+            }
+            // values are TOML, where these strings and lists are written as in JSON
+            AgentKind::CodexAppServer => [
+                format!("command={}", json!(program)),
+                format!("args={args}"),
+                "tool_timeout_sec=7200".into(),
+                "default_tools_approval_mode=\"approve\"".into(),
+            ]
+            .into_iter()
+            .flat_map(|setting| ["-c".into(), format!("mcp_servers.{SERVER}.{setting}")])
+            .collect(),
+            AgentKind::Local => vec![],
+        })
+    }
+
+    fn listen(self: &Arc<Self>) -> Result<PathBuf, String> {
+        // the user's own temporary folder: a socket's path may only be about 100 characters
+        let name = format!("slave-{}.sock", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+        let path = std::env::temp_dir().join(name);
+        let listener = UnixListener::bind(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let runtime = Arc::downgrade(self);
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let Some(runtime) = runtime.upgrade() else { break };
+                tokio::spawn(runtime.serve_tool(stream));
+            }
+        });
+        Ok(path)
+    }
+
+    /// The lead whose process was given this token.
+    fn lead(&self, token: &str) -> Option<String> {
+        let live = lock(&self.live);
+        live.iter().find(|(_, l)| !token.is_empty() && l.token == token).map(|(id, _)| id.clone())
+    }
+
+    async fn serve_tool(self: Arc<Self>, stream: UnixStream) {
+        let (from, mut to) = stream.into_split();
+        let mut lines = BufReader::new(from).lines();
+        let Ok(Some(token)) = lines.next_line().await else { return };
+        let Some(lead) = self.lead(&token) else { return };
+        let (answers, mut outbox) = mpsc::unbounded_channel::<Value>();
+        tokio::spawn(async move {
+            while let Some(answer) = outbox.recv().await {
+                if to.write_all(format!("{answer}\n").as_bytes()).await.is_err() {
+                    break;
+                }
+            }
+        });
+        while let Ok(Some(line)) = lines.next_line().await {
+            let Ok(request) = serde_json::from_str::<Value>(&line) else { continue };
+            let id = request["id"].clone();
+            if id.is_null() {
+                continue;
+            }
+            let (runtime, lead, answers) = (self.clone(), lead.clone(), answers.clone());
+            // a call takes minutes; others are answered in the meantime
+            tokio::spawn(async move {
+                let answer = match runtime.answer_tool(&lead, &request).await {
+                    Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+                    Err(e) => json!({ "jsonrpc": "2.0", "id": id,
+                        "error": { "code": -32601, "message": e } }),
+                };
+                let _ = answers.send(answer);
+            });
+        }
+        // the lead's process is gone: nobody waits for its helpers any more
+        if self.lead(&token).is_none() {
+            self.stop_members(&lead);
+        }
+    }
+
+    async fn answer_tool(self: &Arc<Self>, lead: &str, request: &Value) -> Result<Value, String> {
+        let params = &request["params"];
+        match request["method"].as_str().unwrap_or_default() {
+            "initialize" => Ok(json!({
+                "protocolVersion": params["protocolVersion"],
+                "capabilities": { "tools": {} },
+                "serverInfo": { "name": SERVER, "version": env!("CARGO_PKG_VERSION") },
+            })),
+            "ping" => Ok(json!({})),
+            "tools/list" => Ok(json!({ "tools": [self.tool(lead)?] })),
+            "tools/call" if params["name"] == "delegate" => {
+                let done = self.delegate(lead, &params["arguments"]).await;
+                let failed = done.is_err();
+                let text = done.unwrap_or_else(|e| e);
+                Ok(json!({ "content": [{ "type": "text", "text": text }], "isError": failed }))
+            }
+            other => Err(format!("unknown: {other}")),
+        }
+    }
+
+    fn tool(&self, lead: &str) -> Result<Value, String> {
+        let team = lock(&self.store).chat(lead)?.team;
+        let name = |id: &String| self.config().agent(id).map_or(id.clone(), |a| a.name.clone());
+        let mut rules = self.rules()?;
+        rules.retain(|rule| rule.agents.iter().any(|a| team.contains(a)));
+        let by_rule: String = rules
+            .iter()
+            .map(|rule| {
+                let who = rule.agents.iter().find(|a| team.contains(a)).map(name);
+                format!("\n- \"{}\": {}", rule.work, who.unwrap_or_default())
+            })
+            .collect();
+        let by_rule = if by_rule.is_empty() {
+            by_rule
+        } else {
+            format!(
+                "\nThe user decided who does which work. More than a small step of one of these \
+kinds goes to them: give `work` instead of `agent`. Slave picks the agent, takes the next if it \
+fails, and has the result checked where the user wants that.{by_rule}"
+            )
+        };
+        let kinds: Vec<&String> = rules.iter().map(|rule| &rule.work).collect();
+        let config = self.config();
+        let agents = team.iter().filter_map(|id| config.agent(id));
+        let list: String =
+            agents.map(|a| format!("\n- `{}` ({}): {}", a.id, a.name, a.about)).collect();
+        Ok(json!({
+            "name": "delegate",
+            "description": format!(
+                "Give a part of the work to a helper. It already works in this project folder, so \
+        name files relative to it. You get back only its conclusion.\n\
+        Do the work yourself unless one of these holds. A helper costs about 10k tokens before it has read \
+        a single file, and it reads again what you have already read.\n\
+        - It means reading much (roughly ten files or more) for a short answer.\n\
+        - It is a large part that does not depend on the rest.\n\
+        - It is long and simple, and a much cheaper helper can do it.\n\
+        - The decision is risky, and you want a second opinion that did not see yours.\n\
+        - The user asked for it.\n\
+        Never for a small edit, a single file, or a command you could run. Tasks of one call run at the \
+        same time; those that change files take turns. Check what matters in the answers. To ask more \
+        about an answer, give `follow_up` the number it came with: that helper still knows what it read, a new one starts \
+        from nothing.\n\
+        Your helpers:{list}{by_rule}"),
+            "inputSchema": { "type": "object", "required": ["tasks"], "properties": { "tasks": {
+                "type": "array", "minItems": 1, "maxItems": MAX_TASKS, "items": {
+                    "type": "object", "required": ["task"], "properties": {
+                        "work": { "type": "string", "enum": kinds },
+                        "agent": { "type": "string", "enum": team,
+                            "description": "Only when no kind of `work` fits, or for a follow-up" },
+                        "task": { "type": "string", "description": "All it needs to know: the goal, the \
+        files to start from, what is already ruled out, and what to answer with. It sees nothing of this conversation." },
+                        "changes": { "type": "boolean", "description":
+                            "true if it is to change files; otherwise it can only look" },
+                        "follow_up": { "type": "integer", "description":
+                            "The number of a helper that worked before, to go on with it" }
+                    } } } } },
+        }))
+    }
+
+    /// Who may do a task, best first, and who checks it.
+    fn who(
+        &self,
+        chat: &Chat,
+        task: &Task,
+        installed: &[String],
+    ) -> Result<(Vec<String>, Option<String>), String> {
+        let may = |id: &String| {
+            chat.team.contains(id)
+                && installed.contains(id)
+                && self.agent_for(id, &chat.project).is_ok()
+        };
+        let Some(work) = &task.work else {
+            let agent = task.agent.clone().ok_or("give `work` or `agent`")?;
+            if !chat.team.contains(&agent) {
+                let team = chat.team.join(", ");
+                return Err(format!("`{agent}` is not in the team; it is: {team}"));
+            }
+            return Ok((vec![agent], None));
+        };
+        let rules = self.rules()?;
+        let rule = rules.into_iter().find(|rule| rule.work == *work);
+        let mut rule = rule.ok_or(format!("the user has no rule for \"{work}\""))?;
+        rule.agents.retain(may);
+        if rule.agents.is_empty() {
+            return Err(format!("nobody who does \"{work}\" may be used here; do it yourself"));
+        }
+        Ok((rule.agents, rule.check.filter(may)))
+    }
+
+    async fn delegate(self: &Arc<Self>, lead: &str, args: &Value) -> Result<String, String> {
+        let Tasks { tasks } = serde_json::from_value(args.clone()).map_err(|e| e.to_string())?;
+        if tasks.is_empty() || tasks.len() > MAX_TASKS {
+            return Err(format!("give 1 to {MAX_TASKS} tasks at a time"));
+        }
+        let turn = self.turn(lead).ok_or("the user stopped this")?;
+        let installed: Vec<String> = self
+            .agents()
+            .await
+            .into_iter()
+            .filter(|(_, there)| *there)
+            .map(|(a, _)| a.id)
+            .collect();
+        let (chat, items) = {
+            let store = lock(&self.store);
+            (store.chat(lead)?, store.items(lead)?)
+        };
+        let asked = items.iter().rev().take_while(|i| i.kind != ItemKind::User);
+        let used = asked.filter(|i| i.kind == ItemKind::Member).count();
+        let most = self.config().limits.parts_a_message;
+        if used + tasks.len() > most {
+            return Err(format!(
+                "{used} of {most} tasks for this message are used. Go on yourself, or tell \
+the user what is left."
+            ));
+        }
+        let who = tasks.iter().map(|task| self.who(&chat, task, &installed));
+        let who = who.collect::<Result<Vec<_>, _>>()?;
+        // all are shown at once, in the order given
+        let mut working = vec![];
+        for (task, (mut agents, check)) in tasks.into_iter().zip(who) {
+            let first = self.start(
+                &chat,
+                Job {
+                    agent: agents.remove(0),
+                    shown: task.task.clone(),
+                    told: briefing(&task),
+                    changes: task.changes,
+                    follow_up: task.follow_up,
+                    note: String::new(),
+                },
+            );
+            let (runtime, chat) = (self.clone(), chat.clone());
+            working.push(tokio::spawn(async move {
+                match first {
+                    Ok(first) => {
+                        runtime.see_through(turn, &chat, &task, first, agents, check).await
+                    }
+                    Err(e) => format!("## It could not start\n{e}"),
+                }
+            }));
+        }
+        let mut answers = vec![];
+        for work in working {
+            answers.push(work.await.map_err(|e| e.to_string())?);
+        }
+        Ok(answers.join("\n\n"))
+    }
+
+    /// One task to its end: the next agent when one fails, the check, and one round of repair.
+    async fn see_through(
+        self: &Arc<Self>,
+        turn: u64,
+        chat: &Chat,
+        task: &Task,
+        first: Begun,
+        others: Vec<String>,
+        check: Option<String>,
+    ) -> String {
+        let wanted = || self.turn(&chat.id) == Some(turn);
+        let section = |o: &Outcome, what: &str| {
+            format!("## Helper {}, {}{what}\n{}", o.number, o.name, o.answer)
+        };
+        let mut done = self.finish(turn, first).await;
+        for agent in others {
+            if done.status != ToolStatus::Failed || !wanted() {
+                break;
+            }
+            let job = Job {
+                agent,
+                shown: task.task.clone(),
+                told: format!(
+                    "{}\n\nAnother assistant began this and failed; it may have left changes in the \
+files. The end of its answer:\n{}",
+                    briefing(task),
+                    done.answer
+                ),
+                changes: task.changes,
+                follow_up: None,
+                note: format!("instead of {}", done.name),
+            };
+            match self.start(chat, job) {
+                Ok(begun) => done = self.finish(turn, begun).await,
+                Err(e) => done.answer = format!("{}\n[Slave: {e}]", done.answer),
+            }
+        }
+        let mut told = section(&done, "");
+        let check = check.filter(|c| *c != done.agent && done.status == ToolStatus::Done);
+        let Some(checker) = check else { return told };
+        let mut checked: Option<Outcome> = None;
+        for round in 0..2 {
+            if !wanted() {
+                break;
+            }
+            let job = Job {
+                agent: checker.clone(),
+                shown: format!("Check: {}", task.task),
+                told: format!(
+                    "{CHECK}\n\nThe task:\n{}\n\nIts answer:\n{}",
+                    task.task, done.answer
+                ),
+                changes: false,
+                follow_up: checked.as_ref().map(|c| c.number),
+                note: format!("checks {}", done.name),
+            };
+            let Ok(begun) = self.start(chat, job) else { break };
+            let verdict = self.finish(turn, begun).await;
+            told = format!("{told}\n\n{}", section(&verdict, ", checked this"));
+            let problem = verdict.status == ToolStatus::Done && says_problem(&verdict.answer);
+            if !problem || round == 1 || !wanted() {
+                break;
+            }
+            let job = Job {
+                agent: done.agent.clone(),
+                shown: format!("Repair what {} found", verdict.name),
+                told: format!(
+                    "{} Another assistant checked your work and found faults. Look at each: repair \
+it if it is right, say why if it is not. Then give your whole answer again, corrected.\n\n{}",
+                    if task.changes { CHANGE } else { LOOK },
+                    verdict.answer
+                ),
+                changes: task.changes,
+                follow_up: Some(done.number),
+                note: format!("after {}'s check", verdict.name),
+            };
+            let Ok(begun) = self.start(chat, job) else { break };
+            done = self.finish(turn, begun).await;
+            told = format!("{told}\n\n{}", section(&done, ", after that check"));
+            if done.status != ToolStatus::Done {
+                break;
+            }
+            checked = Some(verdict);
+        }
+        told
+    }
+
+    /// Shows a job under the lead.
+    pub(super) fn start(&self, lead: &Chat, job: Job) -> Result<Begun, String> {
+        let name = self.config().agent(&job.agent).map_or(job.agent.clone(), |a| a.name.clone());
+        let (number, child, turn) = {
+            let store = lock(&self.store);
+            let members = store.members(&lead.id)?;
+            if let Some(number) = job.follow_up {
+                let id = number.checked_sub(1).and_then(|n| members.get(n));
+                let child = store.chat(id.ok_or(format!("there is no helper {number}"))?)?;
+                if child.agent != job.agent {
+                    return Err(format!("helper {number} is `{}`", child.agent));
+                }
+                let asked = store.items(&child.id)?;
+                let asked = asked.iter().filter(|i| i.kind == ItemKind::User).count();
+                (number, child, asked + 1)
+            } else {
+                let child = Chat {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    title: String::new(),
+                    project: lead.project.clone(),
+                    agent: job.agent.clone(),
+                    updated_at: now(),
+                    usage: Usage::default(),
+                    spent: Spent::default(),
+                    parent: Some(lead.id.clone()),
+                    team: vec![],
+                };
+                store.add_chat(&child)?;
+                (members.len() + 1, child, 1)
+            }
+        };
+        if self.turn(&child.id).is_some() {
+            return Err("it is still working".into());
+        }
+        let item = Item::member(Member {
+            chat: child.id.clone(),
+            turn,
+            agent: name.clone(),
+            task: job.shown.clone(),
+            note: job.note.clone(),
+            changes: job.changes,
+            status: ToolStatus::Running,
+            spent: Spent::default(),
+        });
+        self.show(&lead.id, item.clone());
+        Ok(Begun { job, number, name, child, item })
+    }
+
+    /// Sees a job through.
+    pub(super) async fn finish(self: &Arc<Self>, turn: u64, begun: Begun) -> Outcome {
+        let Begun { job, number, name, child, mut item } = begun;
+        let lead = child.parent.clone().unwrap_or_default();
+        let (status, answer) = match self.work(turn, &lead, &job, &child).await {
+            Ok(()) => {
+                let items = lock(&self.store).items(&child.id).unwrap_or_default();
+                let turn = items.iter().rposition(|i| i.kind == ItemKind::User).unwrap_or(0);
+                report(&items[turn..])
+            }
+            Err(e) => (ToolStatus::Failed, e),
+        };
+        // a local model stays loaded for the next task until it is idle for long enough
+        if self.config().agent(&job.agent).is_none_or(|a| a.kind != AgentKind::Local) {
+            if let Some(live) = lock(&self.live).remove(&child.id) {
+                end(live.pid);
+            }
+        }
+        let spent = lock(&self.store).chat(&child.id).map(|c| c.spent).unwrap_or_default();
+        if let Some(member) = &mut item.member {
+            member.status = status;
+            member.spent = spent - child.spent;
+        }
+        item.text.clone_from(&answer);
+        self.show(&lead, item);
+        Outcome { agent: job.agent, number, name, status, answer }
+    }
+
+    async fn work(
+        self: &Arc<Self>,
+        turn: u64,
+        lead: &str,
+        job: &Job,
+        child: &Chat,
+    ) -> Result<(), String> {
+        let folder = lock(&self.changing).entry(child.project.clone()).or_default().clone();
+        // two that change the same files at once would undo each other's work
+        let _alone = if job.changes { Some(folder.lock().await) } else { None };
+        let _place = self.places.acquire().await.map_err(|e| e.to_string())?;
+        if self.turn(lead) != Some(turn) {
+            return Err("Not started: the user stopped this.".into());
+        }
+        let (sender, ended) = oneshot::channel();
+        lock(&self.ends).insert(child.id.clone(), sender);
+        let ask = Ask { shown: Some(&job.shown), told: &job.told, look: !job.changes, talk: None };
+        if let Err(e) = self.begin(&child.id, &ask) {
+            lock(&self.ends).remove(&child.id);
+            return Err(e);
+        }
+        // stopped in the moment it began
+        if self.turn(lead) != Some(turn) {
+            self.stop(&child.id);
+        }
+        ended.await.map_err(|_| "The chat was deleted.".to_owned())
+    }
+
+    pub fn rules(&self) -> Result<Vec<Rule>, String> {
+        Ok(lock(&self.store).setting("rules")?.unwrap_or_else(rules::default))
+    }
+
+    pub fn set_rules(&self, rules: Vec<Rule>) -> Result<Vec<Rule>, String> {
+        let rules = rules::checked(rules, &self.config())?;
+        lock(&self.store).set_setting("rules", &rules)?;
+        Ok(rules)
+    }
+
+    /// The turn or the discussion a chat is in.
+    pub(super) fn turn(&self, id: &str) -> Option<u64> {
+        let live = lock(&self.live);
+        let talk = lock(&self.talks).get(id).copied();
+        talk.or_else(|| live.get(id).filter(|l| l.running).map(|l| l.turn))
+    }
+
+    pub(super) fn stop_members(&self, lead: &str) {
+        let members = self.members(lead).unwrap_or_default();
+        for id in members {
+            self.stop(&id);
+        }
+    }
+}
+
+fn says_problem(verdict: &str) -> bool {
+    let start = verdict.trim_start_matches(|c: char| !c.is_alphanumeric());
+    start.get(..7).is_some_and(|word| word.eq_ignore_ascii_case("problem"))
+}
+
+/// What a helper said last, and what it really did: the lead is not to take its word for that.
+fn report(items: &[Item]) -> (ToolStatus, String) {
+    let said = items.iter().rfind(|i| i.kind == ItemKind::Text).map(|i| i.text.trim());
+    let error = items.iter().rfind(|i| i.kind == ItemKind::Error).map(|i| i.text.trim());
+    let tools = |action: Action, wanted: &[ToolStatus]| {
+        let mut targets: Vec<&str> = items
+            .iter()
+            .filter_map(|i| i.tool.as_ref())
+            .filter(|t| t.action == action && wanted.contains(&t.status))
+            .map(|t| t.target.as_str())
+            .collect();
+        targets.dedup();
+        targets.join("; ")
+    };
+    let text = said.unwrap_or("It gave no answer.");
+    let mut answer: String = text.chars().take(MAX_ANSWER).collect();
+    if answer.len() < text.len() {
+        answer.push_str(" … (cut)");
+    }
+    for (what, list) in [
+        ("Files it changed", tools(Action::Edit, &[ToolStatus::Done])),
+        ("Commands it ran", tools(Action::Run, &[ToolStatus::Done])),
+        ("Commands that failed", tools(Action::Run, &[ToolStatus::Failed])),
+        ("Not allowed", tools(Action::Edit, &[ToolStatus::Denied])),
+        ("Commands not allowed", tools(Action::Run, &[ToolStatus::Denied])),
+        ("It ended with an error", error.unwrap_or_default().into()),
+    ] {
+        if !list.is_empty() {
+            let list: String = list.chars().take(1_000).collect();
+            answer = format!("{answer}\n[Slave: {what}: {list}]");
+        }
+    }
+    let good = said.is_some() && error.is_none();
+    (if good { ToolStatus::Done } else { ToolStatus::Failed }, answer)
+}
