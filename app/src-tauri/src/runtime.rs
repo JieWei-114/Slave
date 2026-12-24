@@ -1,11 +1,15 @@
 //! Runs the agents: one process per chat that is in use, started when the user writes and ended
 //! after a while of silence (the agent keeps the conversation, so it resumes where it was).
 
+pub mod conduit;
 mod copy;
 pub mod desk;
 pub mod exam;
+pub mod machine;
 pub mod phone;
+pub mod pictures;
 mod plan;
+pub mod push;
 mod talk;
 pub mod team;
 pub mod voice;
@@ -93,7 +97,7 @@ impl Default for Timing {
 }
 
 enum Order {
-    Send { text: String, look: bool },
+    Send { text: String, look: bool, pictures: Vec<agent::Picture> },
     Decide { approval: String, allow: bool, remember: bool },
     Stop,
 }
@@ -103,6 +107,8 @@ struct Ask<'a> {
     /// What the chat shows as the user's message; none if it is there already.
     shown: Option<&'a str>,
     told: &'a str,
+    /// New ones, as data URLs.
+    pictures: &'a [String],
     /// The agent may not change files, whatever it asks.
     look: bool,
     /// The discussion this ends.
@@ -116,7 +122,7 @@ struct Live {
     running: bool,
     /// Counts the user's messages: work begun for an earlier one is not wanted any more.
     turn: u64,
-    /// What the lead's tool proves with whose it is.
+    /// What the agent's tools prove with whose they are.
     token: String,
     pid: Option<i32>,
 }
@@ -146,6 +152,8 @@ pub struct Runtime {
     phone: phone::Phone,
     voice: voice::Voice,
     plan: plan::Plans,
+    push: push::Push,
+    machine: machine::Before,
     models: Servers,
     /// The local model's port, the same for as long as Slave runs: a lock names it.
     model_port: u16,
@@ -190,6 +198,8 @@ impl Runtime {
             phone: phone::Phone::default(),
             voice: voice::Voice::default(),
             plan: plan::Plans::default(),
+            push: push::Push::default(),
+            machine: machine::Before::default(),
             sink,
         });
         // left by a Slave that was closed in the middle of a turn, or of an exam
@@ -246,6 +256,8 @@ impl Runtime {
         let mut closed: Vec<PathBuf> = self.config().closed().collect();
         let own = ["config.json", "slave.db", "slave.db-wal", "slave.db-shm"];
         closed.extend(own.map(|name| self.data.join(name)));
+        closed.push(self.pictures());
+        closed.push(self.conduit_key());
         if kind != AgentKind::Local {
             closed.extend(lock(&self.store).offline_folders()?.iter().map(PathBuf::from));
             closed.push(self.data.join("local"));
@@ -319,6 +331,7 @@ impl Runtime {
             lock(&self.ends).remove(id);
             self.end_talk(id);
             let _ = std::fs::remove_file(self.history(id));
+            let _ = std::fs::remove_dir_all(self.pictures().join(id));
         }
         lock(&self.allowed).retain(|(chat, _)| !all.contains(chat));
         lock(&self.store).delete_chat(id)
@@ -353,10 +366,19 @@ impl Runtime {
     }
 
     pub fn send(self: &Arc<Self>, id: &str, text: &str) -> Result<(), String> {
+        self.send_with(id, text, &[])
+    }
+
+    pub fn send_with(
+        self: &Arc<Self>,
+        id: &str,
+        text: &str,
+        pictures: &[String],
+    ) -> Result<(), String> {
         if lock(&self.store).chat(id)?.parent.is_some() {
             return Err("write to the one it helps".into());
         }
-        self.begin(id, &Ask { shown: Some(text), told: text, look: false, talk: None })
+        self.begin(id, &Ask { shown: Some(text), told: text, pictures, look: false, talk: None })
     }
 
     /// Refuses when the agent's plan is used as much as the user allows.
@@ -382,9 +404,11 @@ impl Runtime {
 
     fn begin(self: &Arc<Self>, id: &str, ask: &Ask) -> Result<(), String> {
         let (told, look) = (ask.told.trim(), ask.look);
-        if told.is_empty() || ask.shown.is_some_and(|text| text.trim().is_empty()) {
+        let empty = told.is_empty() || ask.shown.is_some_and(|text| text.trim().is_empty());
+        if empty && ask.pictures.is_empty() {
             return Err("nothing to send".into());
         }
+        pictures::check(ask.pictures)?;
         let chat = lock(&self.store).chat(id)?;
         // looked at again on every message: the folder or the settings may have changed
         let project = self.config().project(&chat.project)?;
@@ -394,6 +418,10 @@ impl Runtime {
         if live.get(id).is_some_and(|l| l.running) || (ask.talk.is_none() && self.busy(&live, id)) {
             return Err("the agent is still working".into());
         }
+        let blind = agent.kind == AgentKind::Local;
+        if blind && !ask.pictures.is_empty() {
+            return Err(format!("{} cannot see pictures; pick another agent", agent.name));
+        }
         self.plan_left(&agent)?;
         // stopped or deleted in the meantime
         if ask.talk.is_some() && lock(&self.talks).get(id).copied() != ask.talk {
@@ -401,16 +429,26 @@ impl Runtime {
         }
         let place = lock(&self.store).place(id, &chat.agent)?;
         let missed = lock(&self.store).items_after(id, &place)?;
+        let mut seen = missed.clone();
         if let Some(text) = ask.shown.map(str::trim) {
-            let title: String = text.lines().next().unwrap_or_default().chars().take(60).collect();
-            lock(&self.store).touch(id, &title, now())?;
-            self.show(id, Item::text(uuid::Uuid::new_v4().to_string(), ItemKind::User, text));
+            let mut item = Item::text(uuid::Uuid::new_v4().to_string(), ItemKind::User, text);
+            item.pictures = self.keep_pictures(id, ask.pictures)?;
+            lock(&self.store).touch(id, &title(text), now())?;
+            self.show(id, item.clone());
+            seen.push(item);
         }
 
         let copy = lock(&self.copies).get(id).cloned();
         let exam = copy.is_some() || self.is_exam(&chat.project);
         let project = copy.unwrap_or(project);
         let closed = self.closed_to(agent.kind)?;
+        // what is said in an offline folder must not reach the others by way of a note
+        let conduit = self.config().conduit.on
+            && self.conduit_key().exists()
+            && chat.parent.is_none()
+            && !exam
+            && agent.kind != AgentKind::Local
+            && !self.offline(&chat.project)?;
         let entry = live.entry(id.into()).or_insert_with(|| {
             let (orders, inbox) = mpsc::unbounded_channel();
             let token = Arc::new(());
@@ -444,7 +482,9 @@ impl Runtime {
                 open: HashMap::new(),
                 look,
                 exam,
-                team_token: (!chat.team.is_empty()).then(|| secret.clone()),
+                secret: secret.clone(),
+                leads: !chat.team.is_empty(),
+                conduit,
             };
             tokio::spawn(worker.run(inbox));
             Live { worker: token, orders, running: false, turn: 0, token: secret, pid: None }
@@ -452,7 +492,9 @@ impl Runtime {
         entry.running = true;
         entry.turn += 1;
         self.end_talk(id);
-        let sent = entry.orders.send(Order::Send { text: handover::message(&missed, told), look });
+        let pictures = if blind { vec![] } else { self.pictures_of(id, &seen) };
+        let text = handover::message(&missed, told);
+        let sent = entry.orders.send(Order::Send { text, look, pictures });
         drop(live);
         self.tell(id, Event::Running { running: true });
         sent.map_err(|_| "the agent just ended; send it again".into())
@@ -491,6 +533,7 @@ impl Runtime {
     fn tell(&self, chat: &str, event: Event) {
         let notice = Notice { chat: chat.into(), event };
         self.phone.hear(&notice);
+        self.push.hear(&notice);
         (self.sink)(notice);
     }
 
@@ -533,6 +576,12 @@ impl Runtime {
             })
             .await
     }
+}
+
+/// What a chat is called by its first message.
+fn title(text: &str) -> String {
+    let line = text.lines().next().filter(|line| !line.is_empty()).unwrap_or("Picture");
+    line.chars().take(60).collect()
 }
 
 fn free_port() -> Result<u16, String> {
@@ -599,8 +648,12 @@ struct Worker {
     look: bool,
     /// Nobody is there to answer: what stays in the copy is allowed, all else is not.
     exam: bool,
-    /// Set when it leads a team.
-    team_token: Option<String>,
+    /// What its tools prove with whose they are.
+    secret: String,
+    /// It has a team.
+    leads: bool,
+    /// It has Conduit's tools.
+    conduit: bool,
 }
 
 /// Ends the process however the worker ends.
@@ -668,14 +721,18 @@ impl Worker {
             // it has a lock of its own, told of the same; one in another is not possible
             Command::new(program)
         };
-        let team = match &self.team_token {
-            Some(token) => self.runtime.team_args(self.agent.kind, token).await?,
-            None => vec![],
-        };
+        let mut servers = vec![];
+        if self.leads {
+            servers.push(team::SERVER);
+        }
+        if self.conduit {
+            servers.push(conduit::SERVER);
+        }
+        let tools = self.runtime.tool_args(self.agent.kind, &self.secret, &servers).await?;
         command
             .args(self.adapter.args(self.resume.as_deref()))
-            .args(team)
-            // the lead's one tool is there from the start, not searched for
+            .args(tools)
+            // they are there from the start, not searched for
             .env("ENABLE_TOOL_SEARCH", "false")
             .current_dir(&self.project)
             .env("PATH", path)
@@ -727,10 +784,10 @@ impl Worker {
             let was_running = running;
             let steps = tokio::select! {
                 order = inbox.recv() => match order? {
-                    Order::Send { text, look } => {
+                    Order::Send { text, look, pictures } => {
                         self.look = look;
                         running = true;
-                        self.adapter.send(&text)
+                        self.adapter.send(&text, &pictures)
                     }
                     Order::Decide { approval, allow, remember } => {
                         if allow && remember {

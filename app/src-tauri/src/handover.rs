@@ -53,7 +53,12 @@ fn note(note: &str) -> String {
 fn entry(item: &Item) -> Option<String> {
     let text = keep_start(item.text.trim(), MAX_ENTRY);
     match item.kind {
-        ItemKind::User => Some(format!("User: {text}")),
+        ItemKind::User => Some(match item.pictures.len() {
+            0 => format!("User: {text}"),
+            n => format!(
+                "User: {text}\n[with {n} pictures; you get the latest ones, if you can see pictures]"
+            ),
+        }),
         ItemKind::Text => Some(format!("Assistant: {text}")),
         ItemKind::Note => Some(format!("({text})")),
         ItemKind::Member => item.member.as_ref().map(|m| {

@@ -12,6 +12,8 @@ input, textarea { font-size: 16px; }
 .phone section + section { margin-top: var(--s-3); }
 .phone small { color: var(--text-dim); }
 .quiet { padding: var(--s-5) 0; color: var(--text-dim); text-align: center; }
+.quiet.small { padding: var(--s-2) 0; font-size: var(--fs-sm); text-align: left; }
+.alerts { margin-top: var(--s-3); }
 .plans { display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-4); margin: var(--s-1) 0 0; font-size: var(--fs-sm); color: var(--text-dim); }
 .plans b { color: var(--text); }
 .plans .high b { color: var(--warn); }
@@ -30,6 +32,8 @@ input, textarea { font-size: 16px; }
 .phone .ask button { flex: 1; }
 .phone .diff { max-height: 45dvh; }
 .phone form { display: flex; align-items: flex-end; gap: var(--s-2); padding: var(--s-2) var(--s-3) calc(var(--s-2) + env(safe-area-inset-bottom)); border-top: 1px solid var(--border-soft); }
+.phone form { flex-wrap: wrap; }
+.phone form .pictures { flex-basis: 100%; padding-top: var(--s-1); }
 .phone textarea { flex: 1; min-width: 0; padding: var(--s-2) var(--s-3); resize: none; background: var(--bg-inset); border: 1px solid var(--border); border-radius: var(--r-md); }
 
 .pair { display: grid; gap: var(--s-4); max-width: 360px; margin: 0 auto; padding: 15dvh var(--s-5) 0; }

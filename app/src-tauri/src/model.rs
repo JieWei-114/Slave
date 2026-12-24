@@ -101,6 +101,19 @@ impl Servers {
         server.alive().then(|| size(&server.model).unwrap_or(0))
     }
 
+    /// The server's first process, and the model's name.
+    pub fn process(&self) -> Option<(i32, String)> {
+        let server = self.0.lock().unwrap_or_else(PoisonError::into_inner).upgrade()?;
+        if !server.alive() {
+            return None;
+        }
+        let pid = server.child.lock().unwrap_or_else(PoisonError::into_inner).id();
+        // …/models--who--what/snapshots/<commit>
+        let folder = server.model.ancestors().nth(2)?.file_name()?.to_string_lossy().into_owned();
+        let name = folder.rsplit("--").next().unwrap_or(&folder).to_owned();
+        Some((i32::try_from(pid).ok()?, name))
+    }
+
     pub fn end(&self) {
         let current = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(server) = current.upgrade() {

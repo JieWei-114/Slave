@@ -112,6 +112,10 @@ export function PhonePage({ run, beat }: { run: Run; beat: number }) {
               </div>
             </div>
           )}
+          <p>
+            For notifications on an iPhone, open the address in Safari, choose Share, then Add to Home Screen, and pair
+            it there. They come while nobody uses this Mac, and are encrypted: Apple carries them and cannot read them.
+          </p>
           {phones.length === 0 && !pairing && <p>None.</p>}
           {phones.map((phone) => (
             <div key={phone.id} className="line">

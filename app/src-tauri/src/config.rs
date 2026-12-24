@@ -20,6 +20,37 @@ pub struct Config {
     pub limits: Limits,
     #[serde(default)]
     pub voice: Voice,
+    #[serde(default)]
+    pub conduit: Conduit,
+}
+
+/// The user's notes, tasks and tools, in an app of its own on this Mac.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Conduit {
+    pub on: bool,
+    pub url: String,
+    /// All its tools, and not only notes, tasks and skills.
+    pub all: bool,
+}
+
+impl Default for Conduit {
+    fn default() -> Self {
+        Self { on: false, url: "http://localhost:7788/mcp".into(), all: false }
+    }
+}
+
+impl Conduit {
+    /// Its key goes there: to this machine only.
+    fn checked(mut self) -> Result<Self, String> {
+        self.url = self.url.trim().into();
+        let url = reqwest::Url::parse(&self.url).ok().filter(|url| {
+            url.scheme() == "http"
+                && url.username().is_empty()
+                && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+        });
+        url.map(|_| self).ok_or_else(|| "Conduit's address is http://localhost:…/mcp".into())
+    }
 }
 
 /// Speech to text.
@@ -204,6 +235,7 @@ impl Default for Config {
             local_ports: vec![],
             limits: Limits::default(),
             voice: Voice::default(),
+            conduit: Conduit::default(),
         }
     }
 }
@@ -265,6 +297,7 @@ impl Config {
             list.iter().map(|l| l.trim().to_owned()).filter(|l| !l.is_empty()).collect()
         };
         self.limits = self.limits.checked()?;
+        self.conduit = self.conduit.checked()?;
         self.voice.words = self.voice.words.trim().into();
         self.voice.model = self.voice.model.trim().into();
         if self.voice.model.is_empty() {
@@ -373,6 +406,7 @@ mod tests {
             local_ports: vec![],
             limits: Limits::default(),
             voice: Voice::default(),
+            conduit: Conduit::default(),
             blocked: vec![dir.path().join("company").display().to_string()],
         };
         let open = |p: &str| config.project(&dir.path().join(p).display().to_string()).is_ok();

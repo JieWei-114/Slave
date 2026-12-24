@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use super::Adapter;
+use super::{Adapter, Picture};
 use crate::local::{self, Input, Options};
 use crate::types::Step;
 
@@ -22,7 +22,7 @@ impl Adapter for Local {
         vec![]
     }
 
-    fn send(&mut self, text: &str) -> Vec<Step> {
+    fn send(&mut self, text: &str, _pictures: &[Picture]) -> Vec<Step> {
         write(&Input::Send(text.into()))
     }
 

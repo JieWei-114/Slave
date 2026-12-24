@@ -14,11 +14,13 @@ export const PAGES = {
   rules: 'Who does what',
   exercises: 'Exercises',
   usage: 'Usage',
+  resources: 'Resources',
+  conduit: 'Conduit',
   voice: 'Voice',
   phone: 'Phone',
 };
 /** They share one place, with tabs. */
-const SETUP = ['settings', 'agents', 'folders', 'rules', 'exercises', 'usage', 'voice', 'phone'] as const;
+const SETUP = ['settings', 'agents', 'folders', 'rules', 'exercises', 'usage', 'resources', 'conduit', 'voice', 'phone'] as const;
 export type Page = 'chat' | keyof typeof PAGES;
 
 interface Props {

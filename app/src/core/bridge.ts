@@ -1,7 +1,7 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { View } from './state';
-import type { Access, Agent, Chat, Command, Config, Did, Exam, Exercise, Folder, Found, Notice, Overview, PhoneState, Plan, Rule, VoiceState } from './types';
+import type { Access, Agent, Chat, Command, ConduitState, Config, Did, Disk, Exam, Exercise, Folder, Found, Machine, Notice, Overview, PhoneState, Plan, Rule, VoiceState } from './types';
 
 /** In a browser (tests only) the same backend is reached over HTTP; the page's #hash is its token. */
 const token = location.hash.slice(1);
@@ -52,11 +52,20 @@ export const api = {
   readers: () => call<{ name: string; language: string }[]>('readers'),
   /** Returns when it is read, or was stopped. */
   speak: (text: string) => call<null>('speak', { text }),
+  conduit: () => call<ConduitState>('conduit'),
+  /** Empty takes it away. */
+  setConduitKey: (text: string) => call<ConduitState>('set_conduit_key', { text }),
+  machine: () => call<Machine>('machine'),
+  memory: () => call<Machine['memory']>('memory'),
+  disk: () => call<Disk>('disk'),
+  /** How many it ended. */
+  freeMemory: () => call<number>('free_memory'),
   hush: () => call<null>('hush'),
   /** Without sound it only gets ready. */
   hear: (sound?: string) => call<string>('hear', { sound }),
-  discuss: (id: string, text: string) => call<null>('discuss', { id, text }),
-  send: (id: string, text: string) => call<null>('send', { id, text }),
+  discuss: (id: string, text: string, pictures: string[]) => call<null>('discuss', { id, text, pictures }),
+  send: (id: string, text: string, pictures: string[]) => call<null>('send', { id, text, pictures }),
+  picture: (id: string, name: string) => call<string>('picture', { id, name }),
   settle: (id: string, item: string, take: boolean) => call<null>('settle', { id, item, take }),
   decide: (id: string, approval: string, allow: boolean, remember: boolean) =>
     call<null>('decide', { id, approval, allow, remember }),

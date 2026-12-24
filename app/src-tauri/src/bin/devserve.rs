@@ -91,8 +91,8 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let router = Router::new()
         .route("/api/call/:name", post(call))
         .route("/api/notices", get(notices))
-        // minutes of sound
-        .layer(DefaultBodyLimit::max(16 << 20))
+        // minutes of sound, many pictures
+        .layer(DefaultBodyLimit::max(32 << 20))
         .with_state(Server { runtime, notices: sender, token: token.into() });
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     axum::serve(listener, router).await?;

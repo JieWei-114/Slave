@@ -163,6 +163,37 @@ interface.",
 after an import. An order is { id, at }: id is a unique string, at a time in milliseconds. Repair \
 orders.js. Keep the interface; the cursor may be any string.",
         ),
+        small(
+            "wallet",
+            hard,
+            "Money that goes missing",
+            files!("wallet/files": "store.js", "locks.js", "wallet.js"),
+            files!("wallet/tests": "check.test.js"),
+            "Accounts sometimes end with too much or too little money, and sometimes a transfer \
+never answers. It happens when many come at once, when a caller sends one again, and when the \
+database fails for a moment. What must hold stands in wallet.js. Find every reason and repair it. \
+Keep the interface, and leave store.js as it is.",
+        ),
+        small(
+            "days",
+            hard,
+            "Daily sales that do not add up",
+            files!("days/files": "days.js", "sales.js"),
+            files!("days/tests": "check.test.js"),
+            "The daily report of sales.js is wrong now and then: after a sale was changed, after \
+a restart, around midnight, and on some computers but not on others. What must hold stands in the \
+comments. Find every reason and repair it, in both files. Keep the interface.",
+        ),
+        small(
+            "sheet",
+            hard,
+            "A sheet with formulas",
+            files!("sheet/files": "sheet.js"),
+            files!("sheet/tests": "check.test.js"),
+            "Write the class of sheet.js, in that file and without packages. The comment above it \
+says all it must do; every sentence there is checked. You cannot run it, so go through your code \
+with cases of your own before you finish.",
+        ),
     ]
 }
 

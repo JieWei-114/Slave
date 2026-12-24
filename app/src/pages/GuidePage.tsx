@@ -92,6 +92,43 @@ export function GuidePage({ run, onPage }: { run: Run; onPage: (page: Page) => v
         </ol>
       </section>
 
+      <h2>Pictures</h2>
+      <section className="card">
+        <ol>
+          <li>Paste a screenshot into the message box, drop a picture on it, or press the picture button. Up to 20.</li>
+          <li>Claude and Codex can see them, the local model cannot. Where and when a photo was taken is removed.</li>
+        </ol>
+      </section>
+
+      <h2>Conduit</h2>
+      <section className="card">
+        <ol>
+          <li>Give the agents your notes, tasks and skills: they read them before they begin, and keep them current.</li>
+          <li>Say &quot;go on with T61&quot;, or &quot;what do we know about this?&quot;. Knowledge and lessons they add wait for your yes in Conduit.</li>
+        </ol>
+        <Row name="Conduit" about="Off until you turn it on">
+          <button onClick={() => onPage('conduit')}>Open</button>
+        </Row>
+      </section>
+
+      <h2>What uses this Mac</h2>
+      <section className="card">
+        <Row name="Resources" about="Memory, processor and disk of every program, the AI ones apart. Press a column to sort">
+          <button onClick={() => onPage('resources')}>Open</button>
+        </Row>
+      </section>
+
+      <h2>On your phone</h2>
+      <section className="card">
+        <ol>
+          <li>See what your agents do, allow or refuse what waits, and write to them. It goes through Tailscale.</li>
+          <li>Turn on notifications there: you are told when an agent waits or is done while you are away.</li>
+        </ol>
+        <Row name="Phone" about="Turning it on, and pairing">
+          <button onClick={() => onPage('phone')}>Open</button>
+        </Row>
+      </section>
+
       <h2>Shortcuts in Slave</h2>
       <section className="card">
         {HERE.map(([name, keys]) => (

@@ -27,10 +27,11 @@ fn uuid() -> String {
     format!("{:?}", Instant::now())
 }
 
-/// Calls the tool as a client would: starts its program and speaks MCP with it.
-fn delegate(config: &str, tasks: &Value) -> String {
+/// Calls a tool as a client would: starts its program and speaks MCP with it. Gives the names of
+/// the tools there are, and the answer.
+fn call(config: &str, server: &str, wanted: &str, arguments: &Value) -> (String, String) {
     let config: Value = serde_json::from_str(config).unwrap();
-    let server = &config["mcpServers"]["team"];
+    let server = &config["mcpServers"][server];
     let args: Vec<&str> =
         server["args"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
     let mut tool = Command::new(server["command"].as_str().unwrap())
@@ -47,9 +48,10 @@ fn delegate(config: &str, tasks: &Value) -> String {
     };
     ask(1, "initialize", json!({"protocolVersion": "2025-06-18"}));
     let list = ask(2, "tools/list", json!({}));
-    assert_eq!(list["tools"][0]["name"], "delegate");
-    let done = ask(3, "tools/call", json!({"name": "delegate", "arguments": {"tasks": tasks}}));
-    done["content"][0]["text"].as_str().unwrap().into()
+    let names: Vec<_> =
+        list["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+    let done = ask(3, "tools/call", json!({"name": wanted, "arguments": arguments}));
+    (names.join(","), done["content"][0]["text"].as_str().unwrap().into())
 }
 
 fn agent(args: &[String]) {
@@ -76,11 +78,20 @@ fn agent(args: &[String]) {
         let (verb, rest) = task.split_once(' ').unwrap_or((task, ""));
         match verb {
             "delegate" => {
-                let told = delegate(
-                    config.expect("a lead has the tool"),
-                    &serde_json::from_str(rest).unwrap(),
-                );
+                let tasks: Value = serde_json::from_str(rest).unwrap();
+                let config = config.expect("a lead has the tool");
+                let (names, told) = call(config, "team", "delegate", &json!({"tasks": tasks}));
+                assert_eq!(names, "delegate");
                 answer(&told);
+            }
+            "conduit" => {
+                let servers = config.unwrap_or("{}");
+                if servers.contains("slave_conduit") {
+                    let (names, told) = call(servers, "slave_conduit", rest, &json!({}));
+                    answer(&format!("{names}: {told} {}", args.join(" ").contains("k3y")));
+                } else {
+                    answer("no Conduit");
+                }
             }
             "write" => {
                 say(json!({"type": "control_request", "request_id": uuid(), "request": {
@@ -285,7 +296,7 @@ async fn in_a_discussion_each_answers_alone_then_reads_the_others_and_the_lead_c
     b.runtime.set_team(&b.lead, &["cheap".into(), "other".into(), "broken".into()]).unwrap();
     let lead = b.lead.clone();
 
-    b.runtime.discuss(&lead, "tabs or spaces").unwrap();
+    b.runtime.discuss(&lead, "tabs or spaces", &[]).unwrap();
     assert!(b.runtime.send(&lead, "hi").is_err(), "busy");
     b.next(|n| {
         (n.chat == lead && matches!(n.event, Event::Running { running: false })).then_some(())
@@ -307,7 +318,7 @@ async fn in_a_discussion_each_answers_alone_then_reads_the_others_and_the_lead_c
 async fn a_discussion_can_be_stopped_and_the_chat_goes_on() {
     let mut b = bench();
     let lead = b.lead.clone();
-    b.runtime.discuss(&lead, "please sleep").unwrap();
+    b.runtime.discuss(&lead, "please sleep", &[]).unwrap();
     b.next(|n| {
         (n.chat != lead && matches!(n.event, Event::Running { running: true })).then_some(())
     })
@@ -538,6 +549,71 @@ async fn a_lead_that_keeps_delegating_is_held_back_and_deleting_takes_the_helper
     assert!(b.runtime.chats().unwrap().is_empty());
 }
 
+/// A stand-in for Conduit: takes one key, and forgets its sessions when told to.
+async fn conduit(forget: Arc<std::sync::atomic::AtomicBool>) -> String {
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::response::IntoResponse;
+    let answer = move |headers: HeaderMap, body: String| async move {
+        let has = |name: &str, value: &str| headers.get(name).is_some_and(|v| v == value);
+        if !has("authorization", "Bearer k3y") {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        let request: Value = serde_json::from_str(&body).unwrap();
+        let method = request["method"].as_str().unwrap().to_owned();
+        if method == "tools/call" && forget.swap(false, std::sync::atomic::Ordering::SeqCst)
+            || method != "initialize" && !has("mcp-session-id", "s1")
+        {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        let result = match method.as_str() {
+            "tools/list" => json!({"tools": [{"name": "briefing"}, {"name": "db_read"}]}),
+            "tools/call" => {
+                json!({"content": [{"type": "text", "text": request["params"].to_string()}]})
+            }
+            _ => json!({}),
+        };
+        let answer = json!({"jsonrpc": "2.0", "id": request["id"], "result": result});
+        ([("mcp-session-id", "s1")], format!("event: message\ndata: {answer}\n\n")).into_response()
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let router = axum::Router::new().route("/mcp", axum::routing::post(answer));
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    url
+}
+
+async fn an_agent_uses_conduit_without_its_key_and_only_what_it_was_given() {
+    let mut b = bench();
+    let forget = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let url = conduit(forget.clone()).await;
+    let say = async |b: &mut Bench, text: &str| {
+        b.runtime.send(&b.lead, text).unwrap();
+        b.next(|n| matches!(n.event, Event::Running { running: false }).then_some(())).await;
+        b.runtime.open(&b.lead).unwrap().1.last().unwrap().text.clone()
+    };
+    assert_eq!(say(&mut b, "conduit briefing").await, "no Conduit", "off until it is turned on");
+    let mut config = (*b.runtime.config()).clone();
+    config.conduit.on = true;
+    config.conduit.url = url;
+    b.runtime.set_config(config.clone()).unwrap();
+    assert_eq!(say(&mut b, "conduit briefing").await, "no Conduit", "without a key, too");
+    b.runtime.set_conduit_key(" Bearer k3y\n").unwrap();
+
+    // Conduit was started anew in the meantime
+    forget.store(true, std::sync::atomic::Ordering::SeqCst);
+    let told = say(&mut b, "conduit briefing").await;
+    assert!(told.starts_with("briefing: ") && told.ends_with(" false"), "{told}");
+    assert!(told.contains(&format!("\"folder\":\"{}\"", b.project.display())), "{told}");
+    let refused = say(&mut b, "conduit db_read").await;
+    assert!(refused.contains("did not give you `db_read`"), "{refused}");
+
+    config.conduit.url = "http://127.0.0.1:9/mcp".into();
+    b.runtime.set_config(config.clone()).unwrap();
+    assert_eq!(say(&mut b, "conduit briefing").await, ": Conduit is not open false", "it goes on");
+    config.conduit.url = "http://example.com/mcp".into();
+    assert!(b.runtime.set_config(config).is_err(), "the key stays on this machine");
+}
+
 fn main() {
     slave_core::run_if_asked();
     let args: Vec<String> = std::env::args().collect();
@@ -553,6 +629,7 @@ fn main() {
     }
     run!(
         the_lead_gets_conclusions_and_a_helper_cannot_have_helpers,
+        an_agent_uses_conduit_without_its_key_and_only_what_it_was_given,
         a_follow_up_goes_to_the_same_helper_and_every_token_is_counted,
         the_rules_pick_the_agent_the_next_one_and_the_checker,
         in_a_discussion_each_answers_alone_then_reads_the_others_and_the_lead_concludes,

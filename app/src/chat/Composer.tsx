@@ -1,5 +1,7 @@
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useGrow } from '../ui/Fields';
+import { Chosen, PictureButton } from './Pictures';
+import { usePictures } from './usePictures';
 import { MicButton } from '../voice/MicButton';
 import { PAGES, type Page } from '../Sidebar';
 import { expand } from '../core/state';
@@ -22,7 +24,9 @@ interface Props {
   /** Text brought in from another app, to ask about. */
   given: string;
   onGiven: () => void;
-  onSend: (text: string, discuss: boolean) => Promise<boolean>;
+  /** The agent can look at pictures. */
+  sees: boolean;
+  onSend: (text: string, discuss: boolean, pictures: string[]) => Promise<boolean>;
 }
 
 interface Choice {
@@ -36,11 +40,13 @@ const DISCUSS =
   "Each helper answers on its own, then they read and criticise each other's answers, and the agent of this chat concludes. Costs several times a normal message.";
 
 export function Composer(props: Props) {
-  const { running, closed, placeholder, team, commands, tools, onNew, onPage, onStop, onSend, onError, given, onGiven } = props;
+  const { running, closed, placeholder, team, commands, tools, onNew, onPage, onStop, onSend, onError, given, onGiven, sees } = props;
   const [draft, setDraft] = useState('');
   const [picked, setPicked] = useState(0);
   const [hidden, setHidden] = useState(false);
   const box = useGrow(draft);
+  const { pictures, add, remove, clear } = usePictures(sees, onError);
+  const empty = !draft.trim() && !pictures.length;
   const asked = useRef<number | null>(null);
 
   useEffect(() => {
@@ -59,8 +65,10 @@ export function Composer(props: Props) {
   }, [draft]);
 
   const send = async (text: string, discuss: boolean) => {
-    if (!text.trim() || running || closed) return;
-    if (await onSend(expand(text, commands), discuss)) setDraft('');
+    if ((!text.trim() && !pictures.length) || running || closed) return;
+    if (!(await onSend(expand(text, commands), discuss, pictures))) return;
+    setDraft('');
+    clear();
   };
 
   const all: Choice[] = [
@@ -96,6 +104,17 @@ export function Composer(props: Props) {
   return (
     <form
       className="composer"
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => {
+        e.preventDefault();
+        void add(e.dataTransfer.files);
+      }}
+      onPaste={(e) => {
+        // copied from a page, a picture comes with its text: then the text is meant
+        if (e.clipboardData.getData('text/plain')) return;
+        if (e.clipboardData.files.length) e.preventDefault();
+        void add(e.clipboardData.files);
+      }}
       onSubmit={(e) => {
         e.preventDefault();
         submit();
@@ -122,6 +141,7 @@ export function Composer(props: Props) {
           ))}
         </ul>
       )}
+      <Chosen pictures={pictures} onRemove={remove} />
       <textarea
         aria-label="Message"
         autoFocus
@@ -155,6 +175,7 @@ export function Composer(props: Props) {
       />
       <div className="bar">
         {tools}
+        <PictureButton onAdd={(files) => void add(files)} />
         <MicButton
           onError={onError}
           onSetUp={() => onPage('voice')}
@@ -174,7 +195,7 @@ export function Composer(props: Props) {
                 Discuss
               </button>
             )}
-            <button type="submit" className="primary" disabled={!draft.trim() || closed}>
+            <button type="submit" className="primary" disabled={empty || closed}>
               Send
             </button>
           </>

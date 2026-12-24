@@ -105,6 +105,8 @@ struct Sound {
 struct Send {
     id: String,
     text: String,
+    #[serde(default)]
+    pictures: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -117,6 +119,12 @@ struct Decide {
 }
 
 #[derive(Deserialize)]
+struct Picture {
+    id: String,
+    name: String,
+}
+
+#[derive(Deserialize)]
 struct Settle {
     id: String,
     item: String,
@@ -125,6 +133,12 @@ struct Settle {
 
 fn read<T: DeserializeOwned>(args: Value) -> Result<T, String> {
     serde_json::from_value(args).map_err(|e| e.to_string())
+}
+
+async fn blocking<T: std::marker::Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + std::marker::Send + 'static,
+) -> Result<T, String> {
+    tokio::task::spawn_blocking(work).await.map_err(|e| e.to_string())?
 }
 
 pub async fn call(runtime: &Arc<Runtime>, name: &str, args: Value) -> Result<Value, String> {
@@ -202,6 +216,21 @@ pub async fn call(runtime: &Arc<Runtime>, name: &str, args: Value) -> Result<Val
             Ok(Value::Null)
         }
         "now" => Ok(json!(runtime.at_work()?)),
+        "machine" => {
+            let runtime = runtime.clone();
+            Ok(json!(blocking(move || runtime.machine()).await?))
+        }
+        "memory" => Ok(json!(blocking(crate::runtime::machine::memory_now).await?)),
+        "disk" => {
+            let runtime = runtime.clone();
+            Ok(json!(blocking(move || runtime.disk()).await?))
+        }
+        "free_memory" => Ok(json!(runtime.free_memory())),
+        "conduit" => Ok(json!(runtime.conduit().await)),
+        "set_conduit_key" => {
+            runtime.set_conduit_key(&read::<Text>(args)?.text)?;
+            Ok(json!(runtime.conduit().await))
+        }
         "phone" => Ok(json!(runtime.phone_state().await?)),
         "set_phone" => {
             let Phone { on, awake } = read(args)?;
@@ -223,12 +252,16 @@ pub async fn call(runtime: &Arc<Runtime>, name: &str, args: Value) -> Result<Val
         }
         "hear" => Ok(json!(runtime.hear(read::<Sound>(args)?.sound.as_deref()).await?)),
         "discuss" => {
-            let Send { id, text } = read(args)?;
-            runtime.discuss(&id, &text).map(|()| Value::Null)
+            let Send { id, text, pictures } = read(args)?;
+            runtime.discuss(&id, &text, &pictures).map(|()| Value::Null)
         }
         "send" => {
-            let Send { id, text } = read(args)?;
-            runtime.send(&id, &text).map(|()| Value::Null)
+            let Send { id, text, pictures } = read(args)?;
+            runtime.send_with(&id, &text, &pictures).map(|()| Value::Null)
+        }
+        "picture" => {
+            let Picture { id, name } = read(args)?;
+            Ok(json!(runtime.picture(&id, &name)?))
         }
         "decide" => {
             let Decide { id, approval, allow, remember } = read(args)?;

@@ -15,6 +15,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, oneshot};
 
+use super::conduit;
 use super::copy::{self, Copy, Taken};
 use super::{Ask, Runtime, end, lock, now};
 use crate::config::AgentKind;
@@ -75,6 +76,8 @@ pub(super) struct Job {
     pub note: String,
     /// Works there, and not in the folder itself.
     pub copy: Option<PathBuf>,
+    /// As data URLs.
+    pub pictures: Vec<String>,
 }
 
 /// A job that is shown under the lead, and not begun.
@@ -185,37 +188,45 @@ impl Runtime {
         lock(&self.store).members(lead)
     }
 
-    /// The arguments that give a lead its tool.
-    pub(super) async fn team_args(
+    /// The arguments that give an agent these tool servers.
+    pub(super) async fn tool_args(
         self: &Arc<Self>,
         kind: AgentKind,
         token: &str,
+        servers: &[&str],
     ) -> Result<Vec<String>, String> {
+        // a helper may take long, and may wait for the user
+        const SECONDS: u64 = 7_200;
+        if servers.is_empty() || kind == AgentKind::Local {
+            return Ok(vec![]);
+        }
         let socket = self.team.socket.get_or_try_init(|| async { self.listen() }).await?;
         let program = std::env::current_exe().map_err(|e| e.to_string())?;
-        let args = json!([FLAG, socket, token]);
-        // a helper may take long, and may wait for the user
-        Ok(match kind {
-            AgentKind::ClaudeCli => {
-                let server = json!({ "command": program, "args": args, "timeout": 7_200_000,
-                    "alwaysLoad": true });
-                let servers = json!({ "mcpServers": { SERVER: server } });
-                vec![
-                    format!("--mcp-config={servers}"),
-                    format!("--allowedTools=mcp__{SERVER}__delegate"),
-                ]
-            }
-            // values are TOML, where these strings and lists are written as in JSON
-            AgentKind::CodexAppServer => [
-                format!("command={}", json!(program)),
-                format!("args={args}"),
-                "tool_timeout_sec=7200".into(),
-                "default_tools_approval_mode=\"approve\"".into(),
+        let args = |server: &str| json!([FLAG, socket, format!("{server} {token}")]);
+        Ok(if kind == AgentKind::ClaudeCli {
+            let entry = |server: &&str| {
+                let entry = json!({ "command": program, "args": args(server),
+                    "timeout": SECONDS * 1000, "alwaysLoad": true });
+                ((*server).to_owned(), entry)
+            };
+            let list: serde_json::Map<_, _> = servers.iter().map(entry).collect();
+            let allowed: Vec<_> = servers.iter().map(|server| format!("mcp__{server}")).collect();
+            vec![
+                format!("--mcp-config={}", json!({ "mcpServers": list })),
+                format!("--allowedTools={}", allowed.join(",")),
             ]
-            .into_iter()
-            .flat_map(|setting| ["-c".into(), format!("mcp_servers.{SERVER}.{setting}")])
-            .collect(),
-            AgentKind::Local => vec![],
+        } else {
+            // values are TOML, where these strings and lists are written as in JSON
+            let settings = |server: &&str| {
+                [
+                    format!("command={}", json!(program)),
+                    format!("args={}", args(server)),
+                    format!("tool_timeout_sec={SECONDS}"),
+                    "default_tools_approval_mode=\"approve\"".into(),
+                ]
+                .map(|setting| format!("mcp_servers.{server}.{setting}"))
+            };
+            servers.iter().flat_map(settings).flat_map(|s| ["-c".into(), s]).collect()
         })
     }
 
@@ -234,7 +245,7 @@ impl Runtime {
         Ok(path)
     }
 
-    /// The lead whose process was given this token.
+    /// The chat whose agent was given this token.
     fn lead(&self, token: &str) -> Option<String> {
         let live = lock(&self.live);
         live.iter().find(|(_, l)| !token.is_empty() && l.token == token).map(|(id, _)| id.clone())
@@ -243,8 +254,13 @@ impl Runtime {
     async fn serve_tool(self: Arc<Self>, stream: UnixStream) {
         let (from, mut to) = stream.into_split();
         let mut lines = BufReader::new(from).lines();
-        let Ok(Some(token)) = lines.next_line().await else { return };
+        let Ok(Some(first)) = lines.next_line().await else { return };
+        let (server, token) = first.split_once(' ').unwrap_or_default();
+        let token = token.to_owned();
         let Some(lead) = self.lead(&token) else { return };
+        if server == conduit::SERVER {
+            return self.serve_conduit(&lead, lines, to).await;
+        }
         let (answers, mut outbox) = mpsc::unbounded_channel::<Value>();
         tokio::spawn(async move {
             while let Some(answer) = outbox.recv().await {
@@ -431,6 +447,7 @@ the user what is left."
                     follow_up: task.follow_up,
                     note: if task.changes { why.clone() } else { String::new() },
                     copy: place,
+                    pictures: vec![],
                 },
             );
             let (runtime, chat) = (self.clone(), chat.clone());
@@ -505,6 +522,7 @@ files. The end of its answer:\n{}",
                 follow_up: None,
                 note: format!("instead of {}", done.name),
                 copy: place.cloned(),
+                pictures: vec![],
             };
             match self.start(chat, job) {
                 Ok(begun) => done = self.finish(turn, begun).await,
@@ -530,6 +548,7 @@ files. The end of its answer:\n{}",
                 follow_up: checked.as_ref().map(|c| c.number),
                 note: format!("checks {}", done.name),
                 copy: place.cloned(),
+                pictures: vec![],
             };
             let Ok(begun) = self.start(chat, job) else { break };
             let verdict = self.finish(turn, begun).await;
@@ -551,6 +570,7 @@ it if it is right, say why if it is not. Then give your whole answer again, corr
                 follow_up: Some(done.number),
                 note: format!("after {}'s check", verdict.name),
                 copy: place.cloned(),
+                pictures: vec![],
             };
             let Ok(begun) = self.start(chat, job) else { break };
             done = self.finish(turn, begun).await;
@@ -823,7 +843,13 @@ Do not do them again without asking"
         }
         let (sender, ended) = oneshot::channel();
         lock(&self.ends).insert(child.id.clone(), sender);
-        let ask = Ask { shown: Some(&job.shown), told: &job.told, look: !job.changes, talk: None };
+        let ask = Ask {
+            shown: Some(&job.shown),
+            told: &job.told,
+            pictures: &job.pictures,
+            look: !job.changes,
+            talk: None,
+        };
         if let Err(e) = self.begin(&child.id, &ask) {
             lock(&self.ends).remove(&child.id);
             return Err(e);

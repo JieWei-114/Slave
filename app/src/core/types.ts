@@ -39,6 +39,8 @@ export interface Item {
   text: string;
   tool?: Tool;
   member?: Member;
+  /** Names of pictures the user sent with it. */
+  pictures?: string[];
 }
 
 /** Tokens really used, everything that was sent again included. */
@@ -119,6 +121,39 @@ export interface Config {
     keys_read: string;
     keys_ask: string;
   };
+  conduit: { on: boolean; url: string; all: boolean };
+}
+
+export interface ConduitState {
+  key: boolean;
+  /** How many an agent gets. */
+  tools: number | null;
+  problem: string | null;
+}
+
+export interface Part {
+  name: string;
+  memory: number;
+  /** Percent of one core. */
+  cpu: number;
+  processes: number;
+}
+
+export interface Group extends Omit<Part, 'processes'> {
+  kind: 'ai' | 'app' | 'system';
+  parts: Part[];
+}
+
+export interface Machine {
+  memory: { total: number; used: number; swap: number; swap_total: number };
+  cores: number;
+  groups: Group[];
+}
+
+export interface Disk {
+  total: number;
+  free: number;
+  stored: { name: string; size: number }[];
 }
 
 export interface VoiceState {

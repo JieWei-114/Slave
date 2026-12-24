@@ -15,12 +15,18 @@ use crate::config::{Agent, AgentKind};
 use crate::local::Options;
 use crate::types::Step;
 
+/// Base64, and what it is: `image/png` or `image/jpeg`.
+pub struct Picture {
+    pub kind: String,
+    pub data: String,
+}
+
 pub trait Adapter: Send {
     /// The program's arguments; `resume` is the agent's id of a conversation to go on with.
     fn args(&self, resume: Option<&str>) -> Vec<String>;
     /// The process has started.
     fn start(&mut self) -> Vec<Step>;
-    fn send(&mut self, text: &str) -> Vec<Step>;
+    fn send(&mut self, text: &str, pictures: &[Picture]) -> Vec<Step>;
     fn receive(&mut self, line: &Value) -> Vec<Step>;
     /// The user's answer. An approval that is no longer waiting gives no steps.
     fn decide(&mut self, approval: &str, allow: bool) -> Vec<Step>;

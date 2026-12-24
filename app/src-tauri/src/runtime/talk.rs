@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::team::{Job, Outcome};
-use super::{Ask, Event, Runtime, lock, now};
+use super::{Ask, Event, Runtime, lock, now, pictures, title};
 use crate::handover;
 use crate::store::Chat;
 use crate::types::{Item, ItemKind, ToolStatus};
@@ -35,11 +35,17 @@ does not make it true. Change nothing.";
 static NEXT: AtomicU64 = AtomicU64::new(1 << 40);
 
 impl Runtime {
-    pub fn discuss(self: &Arc<Self>, id: &str, text: &str) -> Result<(), String> {
+    pub fn discuss(
+        self: &Arc<Self>,
+        id: &str,
+        text: &str,
+        pictures: &[String],
+    ) -> Result<(), String> {
         let text = text.trim();
         if text.is_empty() {
             return Err("nothing to discuss".into());
         }
+        pictures::check(pictures)?;
         let chat = lock(&self.store).chat(id)?;
         self.config().project(&chat.project)?;
         let mut agents = chat.team.clone();
@@ -65,14 +71,17 @@ impl Runtime {
             lock(&self.talks).insert(id.into(), talk);
         }
         let before = lock(&self.store).items(id)?;
-        let title: String = text.lines().next().unwrap_or_default().chars().take(60).collect();
-        lock(&self.store).touch(id, &title, now())?;
-        self.show(id, Item::text(uuid::Uuid::new_v4().to_string(), ItemKind::User, text));
+        let mut item = Item::text(uuid::Uuid::new_v4().to_string(), ItemKind::User, text);
+        item.pictures = self.keep_pictures(id, pictures)?;
+        lock(&self.store).touch(id, &title(text), now())?;
+        self.show(id, item);
         self.tell(id, Event::Running { running: true });
 
         let question = format!("{ALONE}\n\n{}", handover::message(&before, text));
-        let (runtime, text) = (self.clone(), text.to_owned());
-        tokio::spawn(async move { runtime.talk(talk, chat, agents, &text, &question).await });
+        let (runtime, text, pictures) = (self.clone(), text.to_owned(), pictures.to_vec());
+        tokio::spawn(
+            async move { runtime.talk(talk, chat, agents, &text, &question, &pictures).await },
+        );
         Ok(())
     }
 
@@ -83,6 +92,7 @@ impl Runtime {
         agents: Vec<String>,
         text: &str,
         question: &str,
+        pictures: &[String],
     ) {
         let first = agents
             .into_iter()
@@ -94,6 +104,7 @@ impl Runtime {
                 follow_up: None,
                 note: "answers on its own".into(),
                 copy: None,
+                pictures: pictures.to_vec(),
             })
             .collect();
         let mut answers = self.together(talk, &chat, first).await;
@@ -115,6 +126,7 @@ impl Runtime {
                         follow_up: Some(own.number),
                         note: "replies to the others".into(),
                         copy: None,
+                        pictures: vec![],
                     }
                 })
                 .collect();
@@ -126,7 +138,8 @@ impl Runtime {
         let failed = if answers.is_empty() {
             Err("nobody gave an answer; the reasons are above".into())
         } else {
-            let ask = Ask { shown: None, told: CONCLUDE, look: true, talk: Some(talk) };
+            let ask =
+                Ask { shown: None, told: CONCLUDE, pictures: &[], look: true, talk: Some(talk) };
             self.begin(&chat.id, &ask)
         };
         if let Err(e) = failed {

@@ -83,6 +83,7 @@ impl Runtime {
             let same = before == after
                 // what each may not read is part of its lock
                 && config.blocked == old.blocked
+                && (local || config.conduit == old.conduit)
                 && (!local || config.local_ports == old.local_ports);
             if !same {
                 if self.busy(&live, &chat.id) {
@@ -289,6 +290,9 @@ impl Runtime {
         while let Some(runtime) = runtime.upgrade() {
             if let Err(e) = runtime.begin_due() {
                 eprintln!("planned work: {e}");
+            }
+            if let Err(e) = runtime.tell_phones() {
+                eprintln!("phones not told: {e}");
             }
             drop(runtime);
             tokio::time::sleep(Duration::from_secs(20)).await;

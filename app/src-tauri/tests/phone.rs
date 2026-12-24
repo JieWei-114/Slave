@@ -240,3 +240,48 @@ async fn a_removed_phone_is_cut_off_at_once_and_off_means_closed() {
     let old = old.send().await.unwrap().status();
     assert_eq!(old, StatusCode::SERVICE_UNAVAILABLE, "a connection from before is closed, too");
 }
+
+#[tokio::test]
+async fn the_phone_is_told_once_and_only_while_the_user_is_away() {
+    let b = bench().await;
+    let cookie = b.pair().await;
+    let (here, away) = (Duration::from_secs(5), Duration::from_secs(300));
+    let waiting = b.waiting(&cookie).await;
+
+    assert_eq!(b.runtime.news(here).unwrap(), vec![], "they see it on the Mac");
+    let news = b.runtime.news(away).unwrap();
+    assert_eq!(news.len(), 1, "{news:?}");
+    assert_eq!((news[0].body.as_str(), &news[0].chat), ("A waits for your yes", &b.chat));
+    assert_eq!(b.runtime.news(away).unwrap(), vec![], "not twice");
+
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(31)).await;
+    tokio::time::resume();
+    let approval = &waiting["item"]["tool"]["approval"];
+    let yes = json!({ "id": b.chat, "approval": approval, "allow": true });
+    assert_eq!(b.call(&cookie, "decide", yes).await.0, StatusCode::OK);
+    b.answers(1).await;
+    for _ in 0..100 {
+        if !b.runtime.open(&b.chat).unwrap().2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let news = b.runtime.news(away).unwrap();
+    assert_eq!(news.len(), 1, "{news:?}");
+    assert_eq!(news[0].body, "A is done");
+}
+
+#[tokio::test]
+async fn a_phone_cannot_make_the_mac_send_somewhere_else() {
+    let b = bench().await;
+    let cookie = b.pair().await;
+    let keys = json!({ "p256dh": "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4", "auth": "BTBZMqHH6r4Tts7J_aSIgg" });
+    let address = json!({ "address": { "endpoint": b.at, "keys": keys } });
+
+    let (status, why) = b.call(&cookie, "push_on", address).await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{why}");
+    let (_, state) = b.call(&cookie, "push", json!({})).await;
+    assert!(state.contains("\"on\":false"), "{state}");
+}

@@ -6,8 +6,9 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
-use super::{Adapter, relative, str_at, tail};
+use super::{Adapter, Picture, relative, str_at, tail};
 use crate::diff;
+use crate::runtime::conduit;
 use crate::runtime::team::SERVER;
 use crate::types::{Action, Item, ItemKind, Limit, Spent, Step, Tool, ToolStatus, Usage};
 
@@ -30,7 +31,7 @@ pub struct Codex {
     turn: Option<String>,
     turns: u64,
     /// Written before the conversation was open.
-    queued: Option<String>,
+    queued: Option<Value>,
     tools: HashMap<String, Tool>,
     /// Waiting for the user: our name for the request → its id as Codex wrote it, the tool's id.
     waiting: HashMap<String, (Value, String)>,
@@ -121,6 +122,13 @@ impl Codex {
         ]
     }
 
+    fn turn_with(&mut self, input: &Value) -> Vec<Step> {
+        self.turns += 1;
+        vec![Step::Write(json!({ "id": TURN + self.turns, "method": "turn/start", "params": {
+            "threadId": self.thread, "input": input
+        }}))]
+    }
+
     fn answer(&mut self, id: u64, line: &Value) -> Vec<Step> {
         if let Some(message) = line.pointer("/error/message").and_then(Value::as_str) {
             // not knowing the limits, or a stop that came too late, does not end the turn
@@ -143,8 +151,8 @@ impl Codex {
                 self.usage.model = result["model"].as_str().map(Into::into);
                 self.thread = Some(thread.clone());
                 let mut steps = vec![Step::Session(thread), Step::Usage(self.usage.clone())];
-                if let Some(text) = self.queued.take() {
-                    steps.extend(self.send(&text));
+                if let Some(input) = self.queued.take() {
+                    steps.extend(self.turn_with(&input));
                 }
                 steps
             }
@@ -194,7 +202,12 @@ impl Codex {
                     "" => str_at(item, "/type"),
                     name => name,
                 };
-                (Action::Other, name.to_owned(), None)
+                let name = if item["server"] == conduit::SERVER {
+                    format!("Conduit: {name} {}", item["arguments"])
+                } else {
+                    name.to_owned()
+                };
+                (Action::Other, name, None)
             }
             _ => return None,
         };
@@ -325,18 +338,21 @@ impl Adapter for Codex {
         }}))]
     }
 
-    fn send(&mut self, text: &str) -> Vec<Step> {
+    fn send(&mut self, text: &str, pictures: &[Picture]) -> Vec<Step> {
         if self.refused {
             return vec![Step::TurnEnd { error: Some(OPEN.into()) }];
         }
-        let Some(thread) = &self.thread else {
-            self.queued = Some(text.into());
+        let pictures = pictures.iter().map(
+            |p| json!({ "type": "image", "url": format!("data:{};base64,{}", p.kind, p.data) }),
+        );
+        let text = (!text.is_empty())
+            .then(|| json!({ "type": "text", "text": text, "text_elements": [] }));
+        let input = pictures.chain(text).collect();
+        if self.thread.is_none() {
+            self.queued = Some(input);
             return vec![];
-        };
-        self.turns += 1;
-        vec![Step::Write(json!({ "id": TURN + self.turns, "method": "turn/start", "params": {
-            "threadId": thread, "input": [{ "type": "text", "text": text, "text_elements": [] }]
-        }}))]
+        }
+        self.turn_with(&input)
     }
 
     fn receive(&mut self, line: &Value) -> Vec<Step> {
@@ -431,7 +447,7 @@ mod tests {
     fn a_message_written_early_is_sent_once_the_thread_is_open() {
         let mut c = Codex::new(None, "/p".into(), None, false, vec!["/secret".into()]);
 
-        let early = c.send("hello");
+        let early = c.send("hello", &[]);
         let opened = c.receive(&json!({"id": THREAD, "result": {"thread": {"id": "th"},
             "activePermissionProfile": {"id": PROFILE}}}));
 
@@ -448,10 +464,10 @@ mod tests {
         let Some(Step::Write(start)) = asked.last() else { panic!("{asked:?}") };
         let profile = &start["params"]["config"]["permissions"][PROFILE];
         assert_eq!(profile["filesystem"]["/secret"], "deny");
-        c.send("read /secret");
+        c.send("read /secret", &[]);
 
         let answer = json!({"id": THREAD, "result": {"thread": {"id": "th"}, "activePermissionProfile": null}});
-        for steps in [c.receive(&answer), c.send("again")] {
+        for steps in [c.receive(&answer), c.send("again", &[])] {
             assert!(matches!(steps[..], [Step::TurnEnd { error: Some(_) }]), "{steps:?}");
         }
     }

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use super::{Adapter, relative, str_at, tail};
+use super::{Adapter, Picture, relative, str_at, tail};
 use crate::diff;
 use crate::types::{Action, Item, ItemKind, Limit, Spent, Step, Tool, ToolStatus, Usage};
 
@@ -68,7 +68,11 @@ impl Claude {
                 let place = relative(str_at(input, "/path"), &self.project);
                 (Action::Read, format!("{} {place}", str_at(input, "/pattern")).trim().into(), None)
             }
-            _ => (Action::Other, format!("{name} {input}"), None),
+            _ => {
+                let tool = name.strip_prefix("mcp__slave_conduit__");
+                let name = tool.map_or(name.to_owned(), |tool| format!("Conduit: {tool}"));
+                (Action::Other, format!("{name} {input}"), None)
+            }
         };
         Tool { action, target, diff, output: None, status: ToolStatus::Running, approval: None }
     }
@@ -288,10 +292,24 @@ impl Adapter for Claude {
         }))]
     }
 
-    fn send(&mut self, text: &str) -> Vec<Step> {
+    fn send(&mut self, text: &str, pictures: &[Picture]) -> Vec<Step> {
         self.interrupted = false;
+        let mut content: Vec<_> = pictures
+            .iter()
+            .map(|p| {
+                json!({ "type": "image", "source":
+                    { "type": "base64", "media_type": p.kind, "data": p.data } })
+            })
+            .collect();
+        let content = if content.is_empty() {
+            json!(text)
+        } else {
+            // an empty text is refused
+            content.extend((!text.is_empty()).then(|| json!({ "type": "text", "text": text })));
+            json!(content)
+        };
         vec![Step::Write(json!({
-            "type": "user", "message": { "role": "user", "content": text }
+            "type": "user", "message": { "role": "user", "content": content }
         }))]
     }
 

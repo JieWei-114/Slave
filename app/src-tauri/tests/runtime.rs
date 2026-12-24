@@ -327,3 +327,27 @@ async fn what_was_run_and_who_allowed_it_stays_known_after_the_chat_is_gone() {
         [("A", "ran make test", "not allowed"), ("You", "did not allow: run make test", "")]
     );
 }
+
+#[tokio::test]
+async fn a_picture_goes_to_the_agent_and_to_the_one_that_takes_over() {
+    let mut b = bench(Duration::from_secs(60));
+    let picture = "data:image/png;base64,iVBORw0KGgo=".to_owned();
+    let not_one = "data:text/html;base64,PGI+".to_owned();
+
+    assert!(b.runtime.send_with(&b.chat, "hello", &[not_one]).is_err());
+    b.runtime.send_with(&b.chat, "hello look", std::slice::from_ref(&picture)).unwrap();
+    b.turn_end().await;
+    b.runtime.switch(&b.chat, "b").unwrap();
+    b.runtime.send(&b.chat, "hello again").unwrap();
+    b.turn_end().await;
+
+    let got = b.file("got");
+    let with: Vec<&str> = got.lines().filter(|l| l.contains("\"data\":\"iVBORw0KGgo=\"")).collect();
+    assert_eq!(with.len(), 2, "{got}");
+    assert!(with[1].contains("hello again") && with[1].contains("with 1 pictures"));
+    let name = b.runtime.open(&b.chat).unwrap().1[0].pictures[0].clone();
+    assert_eq!(b.runtime.picture(&b.chat, &name).unwrap(), picture);
+    assert!(b.runtime.picture(&b.chat, "../../config.json").is_err());
+    b.runtime.delete(&b.chat).unwrap();
+    assert!(b.runtime.picture(&b.chat, &name).is_err(), "it goes with its chat");
+}

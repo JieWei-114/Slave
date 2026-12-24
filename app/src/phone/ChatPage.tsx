@@ -2,6 +2,9 @@ import { type ReactNode, useLayoutEffect, useRef, useState } from 'react';
 import { Answer } from '../chat/Answer';
 import { MemberCard } from '../chat/MemberCard';
 import { type View, expand, folderName, waits } from '../core/state';
+import { Chosen, PictureButton, Pictures } from '../chat/Pictures';
+import { usePictures } from '../chat/usePictures';
+import { api } from './bridge';
 import { ToolCard } from '../chat/ToolCard';
 import type { Agent, Command } from '../core/types';
 
@@ -14,31 +17,36 @@ interface Props {
   onDecide: (chat: string, approval: string, allow: boolean) => void;
   onMember: (chat: string) => void;
   onSettle: (item: string, take: boolean) => Promise<void>;
-  onSend: (text: string, discuss: boolean) => Promise<boolean>;
+  onError: (error: string) => void;
+  onSend: (text: string, discuss: boolean, pictures: string[]) => Promise<boolean>;
   onStop: () => void;
 }
 
 export function ChatPage(props: Props) {
-  const { view, agents, commands, banner, onBack, onDecide, onMember, onSettle, onSend, onStop } = props;
+  const { view, agents, commands, banner, onBack, onDecide, onMember, onSettle, onError, onSend, onStop } = props;
   const { chat, items, running, access, status, members } = view;
   const agent = agents.find((a) => a.id === chat.agent);
   const closed = access === 'none' || (access === 'local' && agent !== undefined && !agent.offline);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
+  const { pictures, add, remove, clear } = usePictures(!agent?.offline, onError);
   const list = useRef<HTMLDivElement>(null);
   const atEnd = useRef(true);
   useLayoutEffect(() => {
     if (atEnd.current && list.current) list.current.scrollTop = list.current.scrollHeight;
   }, [items, running, members]);
 
+  const empty = (!draft.trim() && !pictures.length) || closed || sending;
   const send = async (discuss: boolean) => {
-    if (!draft.trim() || running || closed || sending) return;
+    if (empty || running) return;
     atEnd.current = true;
     setSending(true);
-    if (await onSend(expand(draft, commands), discuss)) setDraft('');
+    if (await onSend(expand(draft, commands), discuss, pictures)) {
+      setDraft('');
+      clear();
+    }
     setSending(false);
   };
-  const empty = !draft.trim() || closed || sending;
 
   return (
     <div className="phone">
@@ -83,6 +91,7 @@ export function ChatPage(props: Props) {
             <ToolCard key={item.id} once tool={item.tool} onDecide={(approval, allow) => onDecide(chat.id, approval, allow)} />
           ) : (
             <div key={item.id} className={`item ${item.kind}`}>
+              <Pictures names={item.pictures} load={(name) => api.picture(chat.id, name)} />
               {item.kind === 'text' ? <Answer text={item.text} /> : item.text}
             </div>
           ),
@@ -96,6 +105,8 @@ export function ChatPage(props: Props) {
             void send(false);
           }}
         >
+          <Chosen pictures={pictures} onRemove={remove} />
+          <PictureButton onAdd={(files) => void add(files)} />
           <textarea
             aria-label="Message"
             rows={2}

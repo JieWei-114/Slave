@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { type View, apply, folderName, tightest, until, usedNow } from '../core/state';
+import { folderName, tightest, until, usedNow } from '../core/state';
+import { useView } from '../core/useView';
 import { ToolCard } from '../chat/ToolCard';
 import type { Agent, AtWork, Chat, Command, Notice, Overview } from '../core/types';
 import { NotPaired, api } from './bridge';
+import { Alerts } from './Alerts';
 import { ChatPage } from './ChatPage';
 
 function Pair({ onPaired }: { onPaired: () => void }) {
-  const [code, setCode] = useState(location.hash.slice(1));
+  const [code, setCode] = useState(/^#[\w-]{8,9}$/.test(location.hash) ? location.hash.slice(1) : '');
   const [name, setName] = useState(/iPad/.test(navigator.userAgent) ? 'iPad' : /iPhone/.test(navigator.userAgent) ? 'iPhone' : 'Phone');
   const [error, setError] = useState('');
   return (
@@ -71,7 +73,7 @@ export function Phone() {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [commands, setCommands] = useState<Command[]>([]);
   const [desk, setDesk] = useState<Desk | null>(null);
-  const [view, setView] = useState<View | null>(null);
+  const { view, setView, hear } = useView();
   const [error, setError] = useState('');
   const [away, setAway] = useState(false);
   const wanted = useRef('');
@@ -98,7 +100,20 @@ export function Phone() {
     wanted.current = id;
     const next = await api.open(id);
     if (wanted.current === id) setView(next);
-  }, []);
+  }, [setView]);
+
+  // from a notification, with Slave open or not
+  useEffect(() => {
+    if (!paired) return;
+    const [, chat] = /^#chat=([\w-]+)$/.exec(location.hash) ?? [];
+    if (chat) {
+      history.replaceState(null, '', '/');
+      void run(() => open(chat));
+    }
+    const told = (e: MessageEvent<{ chat?: string }>) => e.data.chat && void run(() => open(e.data.chat!));
+    navigator.serviceWorker?.addEventListener('message', told);
+    return () => navigator.serviceWorker?.removeEventListener('message', told);
+  }, [paired, run, open]);
 
   // everything is read again whenever the line to the Mac comes back: the phone may have slept
   useEffect(() => {
@@ -123,7 +138,7 @@ export function Phone() {
       };
       source.onmessage = (event) => {
         const notice = JSON.parse(event.data) as Notice;
-        setView((v) => v && apply(v, notice));
+        hear(notice);
         if (notice.type === 'running' || notice.type === 'planned' || (notice.type === 'item' && notice.item.tool)) {
           lookSoon();
         }
@@ -149,7 +164,7 @@ export function Phone() {
       clearTimeout(soon);
       source?.close();
     };
-  }, [paired === false, run, look, open]);
+  }, [paired === false, run, look, open, hear]);
 
   if (paired === false) return <Pair onPaired={() => setPaired(null)} />;
 
@@ -187,7 +202,8 @@ export function Phone() {
         }}
         onDecide={decide}
         onStop={() => run(() => api.stop(view.chat.id))}
-        onSend={(text, discuss) => run(() => (discuss ? api.discuss : api.send)(view.chat.id, text))}
+        onError={setError}
+        onSend={(text, discuss, pictures) => run(() => (discuss ? api.discuss : api.send)(view.chat.id, text, pictures))}
         onSettle={async (item, take) => {
           await run(() => api.settle(view.chat.id, item, take));
         }}
@@ -211,6 +227,7 @@ export function Phone() {
       <div className="scroll">
         <h1>Slave</h1>
         <Plans usage={usage} />
+        <Alerts run={run} />
         {now.waiting.length > 0 && <h2>Waits for you</h2>}
         {now.waiting.map((w) => (
           <section key={`${w.chat} ${w.item.id}`}>

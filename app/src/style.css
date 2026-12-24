@@ -376,6 +376,18 @@ b.del { color: var(--bad); }
 .composer { position: relative; flex: none; width: calc(100% - 2 * var(--s-4)); max-width: 900px; margin: var(--s-2) auto var(--s-4); background: var(--bg-inset); border: 1px solid var(--border); border-radius: var(--r-lg); }
 .composer:focus-within { border-color: var(--accent); }
 .composer textarea { display: block; width: 100%; max-height: 240px; padding: var(--s-3) var(--s-4) var(--s-1); resize: none; overflow-y: auto; font-size: 14px; background: none; border: 0; outline: none; }
+.pictures { display: flex; flex-wrap: wrap; gap: var(--s-2); }
+.composer .pictures { padding: var(--s-3) var(--s-3) 0; }
+.pictures > span { position: relative; display: block; }
+.pictures img { display: block; width: 96px; height: 72px; object-fit: contain; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--bg-elev); }
+.pictures button { min-height: 0; padding: 0; background: none; border: 0; cursor: zoom-in; }
+.composer .pictures button, .phone form .pictures button { position: absolute; top: -6px; right: -6px; width: 22px; height: 22px; border: 1px solid var(--border); border-radius: 50%; background: var(--bg-elev); line-height: 1; cursor: pointer; }
+.item.user .pictures { margin-bottom: var(--s-1); }
+.item.user .pictures:last-child { margin-bottom: 0; }
+.missing { color: var(--text-dim); }
+.large { max-width: 100vw; max-height: 100vh; padding: 0; background: none; border: 0; cursor: zoom-out; }
+.large::backdrop { background: #000c; }
+.pictures .large img { width: auto; height: auto; max-width: 94vw; max-height: 92vh; object-fit: contain; border: 0; border-radius: var(--r-sm); }
 .bar { display: flex; align-items: center; gap: var(--s-1); padding: var(--s-1) var(--s-2) var(--s-2); }
 .bar select { min-width: 0; max-width: 200px; padding: 0 28px 0 var(--s-2); background-color: transparent; border-color: transparent; color: var(--text-dim); }
 .bar select:hover:not(:disabled) { background-color: var(--bg-elev); color: var(--text); }
@@ -383,7 +395,7 @@ b.del { color: var(--bad); }
 .mic { display: flex; align-items: center; gap: var(--s-2); background: none; border-color: transparent; color: var(--text-dim); }
 .mic.on { color: var(--bad); border-color: currentColor; font-variant-numeric: tabular-nums; }
 .level { display: inline-block; flex: none; width: 10px; height: 10px; border-radius: 50%; background: currentColor; }
-.bar > .pop + button, .bar > select + button { margin-left: auto; }
+.bar > input[type='file'] + button { margin-left: auto; }
 
 /* nothing said yet: the box is in the middle */
 .fresh .items { flex: 1 1 0; display: flex; align-items: flex-end; }
@@ -408,3 +420,24 @@ b.del { color: var(--bad); }
 .read { opacity: 0; margin-left: calc(-1 * var(--s-2)); color: var(--text-dim); }
 .item.text:hover .read, .read:focus-visible, .read.on, .item.text:last-child .read { opacity: 1; }
 .read.on { color: var(--bad); }
+
+.resources i { display: inline-block; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--text-faint); }
+.resources i.ai { background: var(--accent-fill); }
+.resources i.app { background: var(--cyan); }
+.shares { display: flex; height: 8px; margin: var(--s-3) 0; border-radius: var(--r-xs); overflow: hidden; background: var(--bg-hover); }
+.shares i { height: 100%; border-radius: 0; }
+.legend { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-5); }
+.legend span { display: flex; align-items: center; gap: var(--s-2); }
+.resources table { table-layout: fixed; }
+.resources :is(th, td):not(:first-child) { width: 96px; }
+.resources td:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.resources :is(th, td) button { display: inline-flex; align-items: center; gap: var(--s-2); max-width: 100%; padding: 0; color: inherit; opacity: 1; }
+.resources td button b { overflow: hidden; text-overflow: ellipsis; }
+.resources .turn { width: 12px; color: var(--text-dim); }
+.resources tbody tr:not(.part) td { color: var(--text); }
+.resources .part td { color: var(--text-dim); }
+.resources .part td:first-child { padding-left: 44px; }
+
+.setting input.address { width: 260px; }
+.phone-steps + form.line { margin-top: var(--s-3); }
+form.line > input { flex: 1; min-width: 0; }

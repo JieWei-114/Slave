@@ -238,8 +238,13 @@ impl Runtime {
         let (sender, ended) = oneshot::channel();
         lock(&self.ends).insert(chat.id.clone(), sender);
         let told = format!("{RULES}\n\n{}", exercise.task);
-        let ask =
-            Ask { shown: Some(&exercise.name), told: &told, look: !exercise.changes(), talk: None };
+        let ask = Ask {
+            shown: Some(&exercise.name),
+            told: &told,
+            pictures: &[],
+            look: !exercise.changes(),
+            talk: None,
+        };
         let begun = Instant::now();
         let ended = match self.begin(&chat.id, &ask) {
             // stopped before there was a chat to end

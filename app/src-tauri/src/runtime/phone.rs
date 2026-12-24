@@ -16,7 +16,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
 use tokio::process::Command;
@@ -73,8 +73,8 @@ struct Code {
 }
 
 #[derive(Clone, Copy, Default, Serialize, Deserialize)]
-struct Wanted {
-    on: bool,
+pub(super) struct Wanted {
+    pub on: bool,
     awake: bool,
 }
 
@@ -192,7 +192,7 @@ impl Runtime {
         let _ = self.phone.pages.set(pages);
     }
 
-    fn wanted(&self) -> Result<Wanted, String> {
+    pub(super) fn wanted(&self) -> Result<Wanted, String> {
         Ok(lock(&self.store).setting("phone")?.unwrap_or_default())
     }
 
@@ -216,7 +216,8 @@ impl Runtime {
     fn router(self: Arc<Self>) -> Router {
         Router::new()
             .route("/api/pair", post(pair))
-            .route("/api/call/:name", post(call))
+            // pictures
+            .route("/api/call/:name", post(call).layer(DefaultBodyLimit::max(32 << 20)))
             .route("/api/notices", get(notices))
             .fallback(get(page))
             .layer(DefaultBodyLimit::max(1 << 20))
@@ -277,6 +278,7 @@ impl Runtime {
     }
 
     pub fn forget_phone(&self, id: &str) -> Result<(), String> {
+        self.push_off(id)?;
         lock(&self.store).delete_phone(id)?;
         // those that listen look again whether they still may
         self.tell("", Event::Phone);
@@ -377,7 +379,7 @@ impl Runtime {
         let project = |id: &str| lock(&self.store).chat(id).map(|chat| chat.project);
         let id = text("id");
         match name {
-            "agents" | "chats" | "open" | "commands" | "usage" | "search" | "now" => {}
+            "agents" | "chats" | "open" | "picture" | "commands" | "usage" | "search" | "now" => {}
             "send" | "discuss" => {
                 let what = format!("wrote: {}", text("text"));
                 self.log(&phone.name, &id, &project(&id)?, &what, "")?;
@@ -401,6 +403,16 @@ impl Runtime {
                 self.decide(&id, &approval, allow, false);
                 return Ok(Value::Null);
             }
+            "push" => {
+                return Ok(json!({ "key": self.push_key()?, "on": self.push_is_on(&phone.id)? }));
+            }
+            "push_on" => {
+                let address = serde_json::from_value(args["address"].clone());
+                self.push_on(&phone.id, address.map_err(|e| e.to_string())?).await?;
+                self.log(&phone.name, "", "", "turned its notifications on", "")?;
+                return Ok(Value::Null);
+            }
+            "push_off" => return self.push_off(&phone.id).map(|()| Value::Null),
             "settle" => {
                 let (item, take) = (text("item"), args["take"] == true);
                 self.settle(&id, &item, take, &phone.name).await?;
@@ -522,8 +534,6 @@ async fn page(State(runtime): State<Arc<Runtime>>, uri: axum::http::Uri) -> Resp
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
 
     #[test]

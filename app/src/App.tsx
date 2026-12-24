@@ -4,15 +4,17 @@ import { api, desktop, onNotice, pickFolder } from './core/bridge';
 import { ActivityPage } from './pages/ActivityPage';
 import { AgentsPage } from './pages/AgentsPage';
 import { ChatView } from './chat/ChatView';
+import { ConduitPage } from './pages/ConduitPage';
 import { ExercisesPage } from './pages/ExercisesPage';
 import { FoldersPage } from './pages/FoldersPage';
 import { GuidePage } from './pages/GuidePage';
 import { PhonePage } from './pages/PhonePage';
+import { ResourcesPage } from './pages/ResourcesPage';
 import { RulesPage } from './pages/RulesPage';
 import { SchedulePage } from './pages/SchedulePage';
 import { SettingsPage } from './pages/SettingsPage';
 import { type Page, SetupTabs, SideIcon, Sidebar } from './Sidebar';
-import { apply, type View } from './core/state';
+import { useView } from './core/useView';
 import type { Agent, Chat, Command, Rule } from './core/types';
 import { VoicePage } from './pages/VoicePage';
 import { UsagePage } from './pages/UsagePage';
@@ -21,7 +23,7 @@ export function App() {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [chats, setChats] = useState<Chat[]>([]);
   const [busy, setBusy] = useState<Set<string>>(new Set());
-  const [view, setView] = useState<View | null>(null);
+  const { view, setView, hear } = useView();
   const [rules, setRules] = useState<Rule[]>([]);
   const [page, setPage] = useState<Page>('chat');
   const [commands, setCommands] = useState<Command[]>([]);
@@ -71,7 +73,7 @@ export function App() {
         // another chat was picked while this one was loading
         if (wanted.current === id) setView(next);
       }),
-    [run],
+    [run, setView],
   );
 
   useEffect(() => {
@@ -85,7 +87,7 @@ export function App() {
           if (notice.type === 'planned') void run(async () => setChats(await api.chats()));
           return;
         }
-        setView((v) => v && apply(v, notice));
+        hear(notice);
         if (notice.type !== 'running') return;
         setBusy((old) => {
           const next = new Set(old);
@@ -114,7 +116,7 @@ export function App() {
       closed = true;
       close();
     };
-  }, [open, run]);
+  }, [open, run, hear]);
 
   const show = (id: string, item?: string) => {
     setPage('chat');
@@ -184,11 +186,11 @@ export function App() {
       setView((v) => v && { ...v, members: { ...v.members, [id]: { items, running } } });
     });
 
-  const send = async (text: string, discuss: boolean) => {
+  const send = async (text: string, discuss: boolean, pictures: string[]) => {
     if (!view) return false;
     let sent = false;
     await run(async () => {
-      await (discuss ? api.discuss : api.send)(view.chat.id, text);
+      await (discuss ? api.discuss : api.send)(view.chat.id, text, pictures);
       sent = true;
       setChats(await api.chats());
     });
@@ -251,6 +253,10 @@ export function App() {
           <VoicePage run={run} beat={beat} />
         ) : page === 'usage' ? (
           <UsagePage agents={agents} run={run} beat={beat} />
+        ) : page === 'resources' ? (
+          <ResourcesPage run={run} />
+        ) : page === 'conduit' ? (
+          <ConduitPage run={run} />
         ) : page === 'settings' ? (
           <SettingsPage
             commands={commands}

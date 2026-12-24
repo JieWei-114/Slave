@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { diffLines, statusText } from '../core/state';
 import type { Tool } from '../core/types';
 
@@ -14,7 +14,8 @@ const verbs = { edit: 'Edit', run: 'Run', read: 'Read', other: 'Use' };
 /** Changes past this many lines open on demand, except while they wait for an answer. */
 const SHORT = 40;
 
-export function ToolCard({ tool, once, onDecide }: Props) {
+/** Drawn again only when its tool changes: a long chat has hundreds. */
+export const ToolCard = memo(({ tool, once, onDecide }: Props) => {
   const { approval } = tool;
   const lines = tool.diff ? diffLines(tool.diff) : [];
   const [open, setOpen] = useState<boolean | null>(null);
@@ -61,4 +62,4 @@ export function ToolCard({ tool, once, onDecide }: Props) {
       )}
     </div>
   );
-}
+});

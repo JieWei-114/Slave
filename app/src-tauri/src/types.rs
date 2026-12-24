@@ -12,6 +12,9 @@ pub struct Item {
     pub tool: Option<Tool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub member: Option<Member>,
+    /// Their names; the pictures themselves are files.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pictures: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,7 +116,7 @@ pub enum ToolStatus {
 
 impl Item {
     pub fn text(id: impl Into<String>, kind: ItemKind, text: impl Into<String>) -> Self {
-        Self { id: id.into(), kind, text: text.into(), tool: None, member: None }
+        Self { id: id.into(), kind, text: text.into(), tool: None, member: None, pictures: vec![] }
     }
 
     pub fn tool(id: impl Into<String>, tool: Tool) -> Self {
@@ -123,12 +126,20 @@ impl Item {
             text: String::new(),
             tool: Some(tool),
             member: None,
+            pictures: vec![],
         }
     }
 
     pub fn member(member: Member) -> Self {
         let id = uuid::Uuid::new_v4().to_string();
-        Self { id, kind: ItemKind::Member, text: String::new(), tool: None, member: Some(member) }
+        Self {
+            id,
+            kind: ItemKind::Member,
+            text: String::new(),
+            tool: None,
+            member: Some(member),
+            pictures: vec![],
+        }
     }
 
     /// A tool the agent will not finish any more: its turn ended or its process is gone.

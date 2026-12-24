@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 import { api } from './core/bridge';
 import type { Page } from './Sidebar';
 import { sum, tightest, tokens, until, usedNow } from './core/state';
-import type { Agent, Overview, Spent } from './core/types';
+import { size } from './core/size';
+import type { Agent, Machine, Overview, Spent } from './core/types';
 
 const all = (spent: Spent) => spent.fresh + spent.cached + spent.written;
 const gb = (bytes: number) => `${Math.round(bytes / 2 ** 30)} GB`;
@@ -39,11 +40,13 @@ export function UsagePanel({ agents, busy, beat, onPage, onError }: {
   onError: (error: string) => void;
 }) {
   const [usage, setUsage] = useState<Overview | null>(null);
+  const [memory, setMemory] = useState<Machine['memory'] | null>(null);
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     const look = () => {
       setNow(Date.now());
       api.usage(7).then(setUsage, (e) => onError(String(e)));
+      api.memory().then(setMemory, (e) => onError(String(e)));
     };
     look();
     const every = setInterval(look, 30_000);
@@ -87,6 +90,17 @@ export function UsagePanel({ agents, busy, beat, onPage, onError }: {
           <span className="name">Local</span>
           <small>{usage.local === null ? 'not loaded' : `${gb(usage.local)} in memory`}</small>
           <b>{tokens(all(today))}</b>
+        </button>
+      )}
+      {memory && (
+        <button
+          title={`Memory: ${size(memory.used)} of ${size(memory.total)}, and ${size(memory.swap)} moved out to the disk. Press to see what uses it`}
+          onClick={() => onPage('resources')}
+        >
+          <span className="name">This Mac</span>
+          <small>{size(memory.used)}</small>
+          <meter min={0} max={memory.total} high={memory.total * 0.8} optimum={0} value={memory.used} aria-label="Memory used" />
+          <b className={memory.used / memory.total >= 0.8 ? 'high' : ''}>{Math.round((memory.used / memory.total) * 100)}%</b>
         </button>
       )}
     </div>

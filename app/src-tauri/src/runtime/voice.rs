@@ -59,10 +59,23 @@ pub struct State {
     error: Option<String>,
 }
 
+impl Voice {
+    /// The process that hears, while there is one and it is not busy.
+    pub(super) fn process(&self) -> Option<i32> {
+        let ear = self.ear.try_lock().ok()?;
+        i32::try_from(ear.as_ref()?.child.id()?).ok()
+    }
+
+    /// Lets the model go, unless it is hearing. Whether there was one.
+    pub(super) fn rest(&self) -> bool {
+        self.ear.try_lock().is_ok_and(|mut ear| ear.take().is_some())
+    }
+}
+
 struct Ear {
     model: PathBuf,
     // ended when this is dropped
-    _child: Child,
+    child: Child,
     to: ChildStdin,
     from: Lines<BufReader<ChildStdout>>,
     /// Counts what it heard, to tell whether it was silent since.
@@ -89,7 +102,7 @@ impl Ear {
             return Err("The voice model did not start".into());
         };
         let from = BufReader::new(from).lines();
-        let mut ear = Self { model, _child: child, to, from, heard: 0 };
+        let mut ear = Self { model, child, to, from, heard: 0 };
         ear.answer(LOAD).await?;
         Ok(ear)
     }

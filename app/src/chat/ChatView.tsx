@@ -1,9 +1,11 @@
-import { useLayoutEffect, useRef } from 'react';
+import { useCallback, useLayoutEffect, useRef } from 'react';
 import { Answer } from './Answer';
 import { Composer } from './Composer';
+import { api } from '../core/bridge';
 import { MemberCard } from './MemberCard';
 import { Popover } from '../ui/Popover';
 import { ReadButton } from '../voice/ReadButton';
+import { Pictures } from './Pictures';
 import { SpentLine } from './SpentLine';
 import { ACCESS, type View, add, folderName, grouped, summary, tokens, waits } from '../core/state';
 import { ToolCard } from './ToolCard';
@@ -21,7 +23,7 @@ interface Props {
   onPage: (page: Page) => void;
   onAgent: (agent: string) => void;
   /** `discuss`: the helpers answer and argue first. */
-  onSend: (text: string, discuss: boolean) => Promise<boolean>;
+  onSend: (text: string, discuss: boolean, pictures: string[]) => Promise<boolean>;
   onTeam: (team: string[]) => void;
   /** The steps of a helper that is done are wanted. */
   onSettle: (item: string, take: boolean) => Promise<void>;
@@ -154,6 +156,13 @@ export function ChatView(props: Props) {
     place.scrollIntoView({ block: 'center' });
   }, [target]);
 
+  const decide = useRef(onDecide);
+  decide.current = onDecide;
+  const decideHere = useCallback(
+    (approval: string, allow: boolean, remember: boolean) => decide.current(chat.id, approval, allow, remember),
+    [chat.id],
+  );
+
   const show = (item: Item) =>
     item.member ? (
       <MemberCard
@@ -166,9 +175,10 @@ export function ChatView(props: Props) {
         onDecide={onDecide}
       />
     ) : item.tool ? (
-      <ToolCard key={item.id} tool={item.tool} onDecide={(...decision) => onDecide(chat.id, ...decision)} />
+      <ToolCard key={item.id} tool={item.tool} onDecide={decideHere} />
     ) : (
       <div key={item.id} data-item={item.id} className={`item ${item.kind}${item.id === target ? ' target' : ''}`}>
+        <Pictures names={item.pictures} load={(name) => api.picture(chat.id, name)} />
         {item.kind === 'text' ? <Answer text={item.text} /> : item.text}
         {item.kind === 'text' && !(running && item === items.at(-1)) && <ReadButton text={item.text} onError={onError} />}
       </div>
@@ -246,9 +256,10 @@ export function ChatView(props: Props) {
         onError={onError}
         given={props.given}
         onGiven={props.onGiven}
-        onSend={(text, discuss) => {
+        sees={!agent?.offline}
+        onSend={(text, discuss, pictures) => {
           atEnd.current = true;
-          return onSend(text, discuss);
+          return onSend(text, discuss, pictures);
         }}
       />
     </div>
