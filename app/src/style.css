@@ -370,6 +370,9 @@ b.del { color: var(--bad); }
 .bar select { min-width: 0; max-width: 200px; padding: 0 28px 0 var(--s-2); background-color: transparent; border-color: transparent; color: var(--text-dim); }
 .bar select:hover:not(:disabled) { background-color: var(--bg-elev); color: var(--text); }
 .bar > button { flex: none; }
+.mic { display: flex; align-items: center; gap: var(--s-2); background: none; border-color: transparent; color: var(--text-dim); }
+.mic.on { color: var(--bad); border-color: currentColor; font-variant-numeric: tabular-nums; }
+.level { display: inline-block; flex: none; width: 10px; height: 10px; border-radius: 50%; background: currentColor; }
 .bar > .pop + button, .bar > select + button { margin-left: auto; }
 
 /* nothing said yet: the box is in the middle */
@@ -390,3 +393,8 @@ b.del { color: var(--bad); }
 .log .failed { color: var(--bad); }
 .log .not-allowed { color: var(--warn); }
 .page > input[type='search'] { display: block; width: 100%; }
+
+.item.text { position: relative; }
+.read { opacity: 0; margin-left: calc(-1 * var(--s-2)); color: var(--text-dim); }
+.item.text:hover .read, .read:focus-visible, .read.on, .item.text:last-child .read { opacity: 1; }
+.read.on { color: var(--bad); }

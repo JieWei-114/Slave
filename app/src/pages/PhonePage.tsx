@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { api } from './bridge';
-import type { PhoneState } from './types';
-import type { Run } from './useDraft';
+import { api } from '../core/bridge';
+import type { PhoneState } from '../core/types';
+import type { Run } from '../ui/useDraft';
 
 type Pairing = Awaited<ReturnType<typeof api.pairPhone>>;
 

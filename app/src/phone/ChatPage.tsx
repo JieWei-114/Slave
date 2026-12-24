@@ -1,9 +1,9 @@
 import { type ReactNode, useLayoutEffect, useRef, useState } from 'react';
-import { Answer } from '../Answer';
-import { MemberCard } from '../MemberCard';
-import { type View, expand, folderName, waits } from '../state';
-import { ToolCard } from '../ToolCard';
-import type { Agent, Command } from '../types';
+import { Answer } from '../chat/Answer';
+import { MemberCard } from '../chat/MemberCard';
+import { type View, expand, folderName, waits } from '../core/state';
+import { ToolCard } from '../chat/ToolCard';
+import type { Agent, Command } from '../core/types';
 
 interface Props {
   view: View;

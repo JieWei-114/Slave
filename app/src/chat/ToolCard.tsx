@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import { diffLines, statusText } from './state';
-import type { Tool } from './types';
+import { diffLines, statusText } from '../core/state';
+import type { Tool } from '../core/types';
 
 interface Props {
   tool: Tool;

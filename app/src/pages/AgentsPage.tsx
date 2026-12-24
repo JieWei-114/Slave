@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
-import { api } from './bridge';
-import { Field, Fold, SaveBar, Text } from './Fields';
-import { folderName } from './state';
-import type { Agent, AgentConfig, Config } from './types';
-import { type Run, useDraft } from './useDraft';
+import { api } from '../core/bridge';
+import { Field, Fold, SaveBar, Text } from '../ui/Fields';
+import { folderName } from '../core/state';
+import type { Agent, AgentConfig, Config } from '../core/types';
+import { type Run, useDraft } from '../ui/useDraft';
 
 const KINDS: Record<AgentConfig['kind'], { label: string; program: string }> = {
   claude_cli: { label: 'Claude Code', program: 'claude' },

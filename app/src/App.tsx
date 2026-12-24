@@ -1,18 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, onNotice, pickFolder } from './bridge';
-import { ActivityPage } from './ActivityPage';
-import { AgentsPage } from './AgentsPage';
-import { ChatView } from './ChatView';
-import { ExercisesPage } from './ExercisesPage';
-import { FoldersPage } from './FoldersPage';
-import { PhonePage } from './PhonePage';
-import { RulesPage } from './RulesPage';
-import { SchedulePage } from './SchedulePage';
-import { SettingsPage } from './SettingsPage';
+import { announce, hush, stopped } from './voice/aloud';
+import { api, desktop, onNotice, pickFolder } from './core/bridge';
+import { ActivityPage } from './pages/ActivityPage';
+import { AgentsPage } from './pages/AgentsPage';
+import { ChatView } from './chat/ChatView';
+import { ExercisesPage } from './pages/ExercisesPage';
+import { FoldersPage } from './pages/FoldersPage';
+import { PhonePage } from './pages/PhonePage';
+import { RulesPage } from './pages/RulesPage';
+import { SchedulePage } from './pages/SchedulePage';
+import { SettingsPage } from './pages/SettingsPage';
 import { type Page, SetupTabs, SideIcon, Sidebar } from './Sidebar';
-import { apply, type View } from './state';
-import type { Agent, Chat, Command, Rule } from './types';
-import { UsagePage } from './UsagePage';
+import { apply, type View } from './core/state';
+import type { Agent, Chat, Command, Rule } from './core/types';
+import { VoicePage } from './pages/VoicePage';
+import { UsagePage } from './pages/UsagePage';
 
 export function App() {
   const [agents, setAgents] = useState<Agent[]>([]);
@@ -27,6 +29,8 @@ export function App() {
   /** What a search led to. */
   const [target, setTarget] = useState('');
   const [error, setError] = useState('');
+  /** Text brought in from another app, for the box of the chat that opens. */
+  const [given, setGiven] = useState('');
   const [hidden, setHidden] = useState(() => localStorage.getItem('sidebar') === 'hidden');
   const wanted = useRef('');
 
@@ -66,7 +70,8 @@ export function App() {
     let close = () => {};
     void run(async () => {
       const off = await onNotice((notice) => {
-        if (notice.type === 'exam' || notice.type === 'planned' || notice.type === 'phone' || notice.type === 'logged') {
+        announce(notice, wanted.current).catch((e) => setError(String(e)));
+        if (notice.type === 'exam' || notice.type === 'planned' || notice.type === 'phone' || notice.type === 'voice' || notice.type === 'logged') {
           setBeat((n) => n + 1);
           if (notice.type === 'planned') void run(async () => setChats(await api.chats()));
           return;
@@ -105,7 +110,7 @@ export function App() {
   const show = (id: string, item?: string) => {
     setPage('chat');
     setTarget(item ?? '');
-    void open(id);
+    return open(id);
   };
 
   /** With the agent that was used there last. */
@@ -116,7 +121,7 @@ export function App() {
       const own = chats.filter((c) => !c.parent);
       // one that nothing was said in yet will do
       const empty = own.find((c) => c.project === folder && !c.title);
-      if (empty) return show(empty.id);
+      if (empty) return await show(empty.id);
       const last = own.find((c) => c.project === folder)?.agent ?? own[0]?.agent;
       const known = await api.agents();
       const agent = known.find((a) => a.id === last && a.installed) ?? known.find((a) => a.installed);
@@ -126,6 +131,17 @@ export function App() {
       setChats(await api.chats());
       await open(chat.id);
     });
+
+  const asking = useRef((_: { text: string; error: string | null }) => {});
+  asking.current = async ({ text, error }) => {
+    if (error) return setError(error);
+    await create(view?.chat.project ?? chats.find((c) => !c.parent)?.project);
+    setGiven(text);
+  };
+  useEffect(() => {
+    const off = desktop.on<{ text: string; error: string | null }>('ask', (e) => asking.current(e));
+    return () => void off.then((stop) => stop());
+  }, []);
 
   const remove = (id: string) =>
     run(async () => {
@@ -216,6 +232,8 @@ export function App() {
           <ActivityPage run={run} beat={beat} onOpen={show} />
         ) : page === 'phone' ? (
           <PhonePage run={run} beat={beat} />
+        ) : page === 'voice' ? (
+          <VoicePage run={run} beat={beat} />
         ) : page === 'usage' ? (
           <UsagePage agents={agents} run={run} />
         ) : page === 'settings' ? (
@@ -238,10 +256,17 @@ export function App() {
             onTeam={(team) => setTeam(view.chat.id, team)}
             onMember={showMember}
             onSend={send}
+            onError={setError}
+            given={given}
+            onGiven={() => setGiven('')}
             onDecide={(chat, approval, allow, remember) =>
               run(() => api.decide(chat, approval, allow, remember))
             }
-            onStop={() => run(() => api.stop(view.chat.id))}
+            onStop={() => {
+              stopped.add(view.chat.id);
+              void hush();
+              void run(() => api.stop(view.chat.id));
+            }}
           />
         ) : (
           <div className="empty">

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { api } from './bridge';
-import { folderName } from './state';
-import type { Agent, Chat, Found } from './types';
+import { api } from './core/bridge';
+import { folderName } from './core/state';
+import type { Agent, Chat, Found } from './core/types';
 import { UsagePanel } from './UsagePanel';
 
 export const PAGES = {
@@ -13,10 +13,11 @@ export const PAGES = {
   rules: 'Who does what',
   exercises: 'Exercises',
   usage: 'Usage',
+  voice: 'Voice',
   phone: 'Phone',
 };
 /** They share one place, with tabs. */
-const SETUP = ['settings', 'agents', 'folders', 'rules', 'exercises', 'usage', 'phone'] as const;
+const SETUP = ['settings', 'agents', 'folders', 'rules', 'exercises', 'usage', 'voice', 'phone'] as const;
 export type Page = 'chat' | keyof typeof PAGES;
 
 interface Props {

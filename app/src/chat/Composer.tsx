@@ -1,8 +1,9 @@
-import { type ReactNode, useState } from 'react';
-import { useGrow } from './Fields';
-import { PAGES, type Page } from './Sidebar';
-import { expand } from './state';
-import type { Command } from './types';
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useGrow } from '../ui/Fields';
+import { MicButton } from '../voice/MicButton';
+import { PAGES, type Page } from '../Sidebar';
+import { expand } from '../core/state';
+import type { Command } from '../core/types';
 
 interface Props {
   running: boolean;
@@ -17,6 +18,10 @@ interface Props {
   onNew: () => void;
   onPage: (page: Page) => void;
   onStop: () => void;
+  onError: (error: string) => void;
+  /** Text brought in from another app, to ask about. */
+  given: string;
+  onGiven: () => void;
   onSend: (text: string, discuss: boolean) => Promise<boolean>;
 }
 
@@ -31,11 +36,27 @@ const DISCUSS =
   "Each helper answers on its own, then they read and criticise each other's answers, and the agent of this chat concludes. Costs several times a normal message.";
 
 export function Composer(props: Props) {
-  const { running, closed, placeholder, team, commands, tools, onNew, onPage, onStop, onSend } = props;
+  const { running, closed, placeholder, team, commands, tools, onNew, onPage, onStop, onSend, onError, given, onGiven } = props;
   const [draft, setDraft] = useState('');
   const [picked, setPicked] = useState(0);
   const [hidden, setHidden] = useState(false);
   const box = useGrow(draft);
+  const asked = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!given) return;
+    onGiven();
+    asked.current = draft.length;
+    setDraft(`${draft}\n\n${given.trim().replace(/^/gm, '> ')}`);
+  }, [given]);
+  // the question goes before what it is about
+  useLayoutEffect(() => {
+    if (asked.current === null) return;
+    box.current?.focus();
+    box.current?.setSelectionRange(asked.current, asked.current);
+    if (box.current) box.current.scrollTop = 0;
+    asked.current = null;
+  }, [draft]);
 
   const send = async (text: string, discuss: boolean) => {
     if (!text.trim() || running || closed) return;
@@ -134,6 +155,14 @@ export function Composer(props: Props) {
       />
       <div className="bar">
         {tools}
+        <MicButton
+          onError={onError}
+          onSetUp={() => onPage('voice')}
+          onText={(text) => {
+            setDraft((old) => (old && !/\s$/.test(old) ? `${old} ${text}` : old + text));
+            box.current?.focus();
+          }}
+        />
         {running ? (
           <button type="button" className="stop" onClick={onStop}>
             Stop

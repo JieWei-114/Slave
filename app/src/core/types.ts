@@ -97,6 +97,25 @@ export interface Config {
   blocked: string[];
   local_ports: string[];
   limits: { helpers_at_once: number; parts_a_message: number; plan_percent: number };
+  voice: {
+    model: string;
+    words: string;
+    reader: string;
+    /** Words a minute. */
+    pace: number;
+    aloud: boolean;
+    /** Keys that work in every app; empty for none. */
+    keys_speak: string;
+    keys_read: string;
+    keys_ask: string;
+  };
+}
+
+export interface VoiceState {
+  ready: boolean;
+  /** What is being downloaded now. */
+  step: string | null;
+  error: string | null;
 }
 
 export interface Overview {
@@ -206,5 +225,6 @@ export type Notice = { chat: string } & (
   | { type: 'exam' }
   | { type: 'planned' }
   | { type: 'phone' }
+  | { type: 'voice' }
   | { type: 'logged' }
 );

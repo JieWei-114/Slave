@@ -1,0 +1,4 @@
+.pill { height: 100%; overflow: hidden; background: var(--panel); cursor: default; user-select: none; }
+.pill p { display: flex; align-items: center; justify-content: center; gap: var(--s-2); height: 44px; margin: 0; padding: 0 var(--s-3); font-variant-numeric: tabular-nums; }
+.pill .on .level { color: var(--bad); }
+.pill small { color: var(--text-dim); }

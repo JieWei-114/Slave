@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { Answer } from './Answer';
 import { SpentLine } from './SpentLine';
-import { type Thread, statusText, turnOf } from './state';
+import { type Thread, statusText, turnOf } from '../core/state';
 import { ToolCard } from './ToolCard';
-import type { Member } from './types';
+import type { Member } from '../core/types';
 
 interface Props {
   member: Member;

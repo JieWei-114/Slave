@@ -6,6 +6,7 @@ pub mod exam;
 pub mod phone;
 mod talk;
 pub mod team;
+pub mod voice;
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
@@ -65,6 +66,8 @@ pub enum Event {
     Planned,
     /// A phone came or went.
     Phone,
+    /// The download for the voice moved on.
+    Voice,
     /// There is more in the activity.
     Logged,
 }
@@ -133,6 +136,7 @@ pub struct Runtime {
     /// Held while the plans are read and written.
     planning: Mutex<()>,
     phone: phone::Phone,
+    voice: voice::Voice,
     models: Servers,
     /// The local model's port, the same for as long as Slave runs: a lock names it.
     model_port: u16,
@@ -173,6 +177,7 @@ impl Runtime {
             exam: Mutex::default(),
             planning: Mutex::default(),
             phone: phone::Phone::default(),
+            voice: voice::Voice::default(),
             sink,
         });
         // left by a Slave that was closed in the middle of a turn, or of an exam
@@ -456,6 +461,7 @@ impl Runtime {
         }
         self.models.end();
         self.phone.close();
+        self.hush();
     }
 
     fn order(&self, id: &str, order: Order) {

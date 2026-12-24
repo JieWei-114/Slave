@@ -152,7 +152,7 @@ fn size(model: &Path) -> Result<u64, String> {
 }
 
 /// Refuses a model that would push the machine into swapping: everything on it would crawl.
-fn room_for(model: &Path) -> Result<(), String> {
+pub fn room_for(model: &Path) -> Result<(), String> {
     let size = size(model)?;
     let (Some(total), Some(level)) = (sysctl("hw.memsize"), sysctl("kern.memorystatus_level"))
     else {

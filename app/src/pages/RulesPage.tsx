@@ -1,6 +1,6 @@
-import { Remove, SaveBar, Table } from './Fields';
-import type { Agent, Rule } from './types';
-import { useDraft } from './useDraft';
+import { Remove, SaveBar, Table } from '../ui/Fields';
+import type { Agent, Rule } from '../core/types';
+import { useDraft } from '../ui/useDraft';
 
 interface Props {
   rules: Rule[];

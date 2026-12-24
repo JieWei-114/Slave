@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
-import { api } from './bridge';
+import { api } from './core/bridge';
 import type { Page } from './Sidebar';
-import { sum, tightest, tokens, until, usedNow } from './state';
-import type { Agent, Overview, Spent } from './types';
+import { sum, tightest, tokens, until, usedNow } from './core/state';
+import type { Agent, Overview, Spent } from './core/types';
 
 const all = (spent: Spent) => spent.fresh + spent.cached + spent.written;
 const gb = (bytes: number) => `${Math.round(bytes / 2 ** 30)} GB`;

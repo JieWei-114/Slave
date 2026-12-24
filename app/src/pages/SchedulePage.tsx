@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
-import { api, pickFolder } from './bridge';
-import { Field, Fold, SaveBar, Text } from './Fields';
-import { folderName } from './state';
-import type { Agent, Chat, Plan } from './types';
-import { type Run, useDraft } from './useDraft';
+import { api, pickFolder } from '../core/bridge';
+import { Field, Fold, SaveBar, Text } from '../ui/Fields';
+import { folderName } from '../core/state';
+import type { Agent, Chat, Plan } from '../core/types';
+import { type Run, useDraft } from '../ui/useDraft';
 
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const WEEK = [1, 2, 3, 4, 5, 6, 0];

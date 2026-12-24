@@ -91,6 +91,17 @@ struct Phone {
 }
 
 #[derive(Deserialize)]
+struct Text {
+    text: String,
+}
+
+#[derive(Deserialize)]
+struct Sound {
+    /// Base64 of 16 kHz mono PCM16; none to only get ready.
+    sound: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct Send {
     id: String,
     text: String,
@@ -137,10 +148,8 @@ pub async fn call(runtime: &Arc<Runtime>, name: &str, args: Value) -> Result<Val
                     members.insert(id, json!({ "items": items, "running": running }));
                 }
             }
-            Ok(
-                json!({ "chat": chat, "items": items, "running": running, "access": access,
-                "members": members }),
-            )
+            Ok(json!({ "chat": chat, "items": items, "running": running, "access": access,
+                "members": members }))
         }
         "delete" => runtime.delete(&read::<Id>(args)?.id).map(|()| Value::Null),
         "folders" => Ok(json!(runtime.folders()?)),
@@ -191,6 +200,18 @@ pub async fn call(runtime: &Arc<Runtime>, name: &str, args: Value) -> Result<Val
         }
         "pair_phone" => Ok(json!(runtime.pair_phone().await?)),
         "forget_phone" => runtime.forget_phone(&read::<Id>(args)?.id).map(|()| Value::Null),
+        "voice" => Ok(json!(runtime.voice())),
+        "set_up_voice" => {
+            runtime.set_up_voice();
+            Ok(json!(runtime.voice()))
+        }
+        "readers" => Ok(json!(runtime.readers().await?)),
+        "speak" => runtime.speak(&read::<Text>(args)?.text).await.map(|()| Value::Null),
+        "hush" => {
+            runtime.hush();
+            Ok(Value::Null)
+        }
+        "hear" => Ok(json!(runtime.hear(read::<Sound>(args)?.sound.as_deref()).await?)),
         "discuss" => {
             let Send { id, text } = read(args)?;
             runtime.discuss(&id, &text).map(|()| Value::Null)

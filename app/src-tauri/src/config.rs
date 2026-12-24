@@ -18,6 +18,52 @@ pub struct Config {
     pub local_ports: Vec<String>,
     #[serde(default)]
     pub limits: Limits,
+    #[serde(default)]
+    pub voice: Voice,
+}
+
+/// Speech to text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Voice {
+    /// A Hugging Face name, or a folder.
+    pub model: String,
+    /// Names it would not know, and would write down as something that sounds alike.
+    pub words: String,
+    /// The voice of this Mac that reads aloud, and its words a minute.
+    pub reader: String,
+    pub pace: u16,
+    /// Tells by itself when an agent is done, or waits for a yes.
+    pub aloud: bool,
+    /// Keys that work in every app, empty for none: they take down speech,
+    pub keys_speak: String,
+    /// read the selected text aloud,
+    pub keys_read: String,
+    /// and bring it into a new chat.
+    pub keys_ask: String,
+}
+
+impl Voice {
+    pub fn keys(&self) -> [&str; 3] {
+        [&self.keys_speak, &self.keys_read, &self.keys_ask]
+    }
+}
+
+impl Default for Voice {
+    fn default() -> Self {
+        Self {
+            model: "mlx-community/Qwen3-ASR-1.7B-8bit".into(),
+            words: "Slave, Conduit, Tropis, Claude, Codex, Qwen, commit, push, pull request, \
+                    review, runtime"
+                .into(),
+            reader: "Tingting".into(),
+            pace: 200,
+            aloud: false,
+            keys_speak: String::new(),
+            keys_read: String::new(),
+            keys_ask: String::new(),
+        }
+    }
 }
 
 /// How far the agents may go by themselves.
@@ -157,6 +203,7 @@ impl Default for Config {
             blocked: default_blocked(),
             local_ports: vec![],
             limits: Limits::default(),
+            voice: Voice::default(),
         }
     }
 }
@@ -218,6 +265,18 @@ impl Config {
             list.iter().map(|l| l.trim().to_owned()).filter(|l| !l.is_empty()).collect()
         };
         self.limits = self.limits.checked()?;
+        self.voice.words = self.voice.words.trim().into();
+        self.voice.model = self.voice.model.trim().into();
+        if self.voice.model.is_empty() {
+            self.voice.model = Voice::default().model;
+        }
+        if !(80..=500).contains(&self.voice.pace) {
+            return Err("reading aloud: 80 to 500 words a minute".into());
+        }
+        let [a, b, c] = self.voice.keys();
+        if (!a.is_empty() && (a == b || a == c)) || (!b.is_empty() && b == c) {
+            return Err("the same keys are chosen for two things".into());
+        }
         self.blocked = tidy(self.blocked);
         self.local_ports = tidy(self.local_ports);
         for folder in self.blocked.iter().filter(|b| !old.blocked.contains(b)) {
@@ -313,6 +372,7 @@ mod tests {
             agents: vec![],
             local_ports: vec![],
             limits: Limits::default(),
+            voice: Voice::default(),
             blocked: vec![dir.path().join("company").display().to_string()],
         };
         let open = |p: &str| config.project(&dir.path().join(p).display().to_string()).is_ok();
@@ -347,6 +407,11 @@ mod tests {
         assert!(try_it(|c| c.blocked.push("~/Desktp/typo".into())).is_err());
         assert!(try_it(|c| c.agents[0].kind = AgentKind::Local).is_err());
         assert!(try_it(|c| c.agents[1].name = "Claude".into()).is_err());
+        let twice = |c: &mut Config| {
+            c.voice.keys_read = "Alt+Space".into();
+            c.voice.keys_ask = "Alt+Space".into();
+        };
+        assert!(try_it(twice).is_err());
         assert!(try_it(|c| c.local_ports.push("80\") (allow network*".into())).is_err());
     }
 

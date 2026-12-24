@@ -22,7 +22,7 @@ required-features = ["devserve"]
 
 [features]
 default = ["app"]
-app = ["dep:tauri", "dep:tauri-plugin-dialog"]
+app = ["dep:tauri", "dep:tauri-plugin-dialog", "dep:tauri-plugin-global-shortcut", "dep:core-graphics", "dep:core-foundation", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation"]
 devserve = []
 
 [dependencies]
@@ -42,6 +42,12 @@ sha2 = "0.10"
 tokio-stream = { version = "0.1", features = ["sync"] }
 tauri = { version = "2", optional = true , features = [] }
 tauri-plugin-dialog = { version = "2", optional = true }
+tauri-plugin-global-shortcut = { version = "2", optional = true }
+core-graphics = { version = "0.25", optional = true }
+core-foundation = { version = "0.10", optional = true }
+objc2 = { version = "0.6", optional = true }
+objc2-app-kit = { version = "0.3", optional = true, features = ["NSPasteboard", "NSPasteboardItem"] }
+objc2-foundation = { version = "0.3", optional = true }
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { type View, apply, folderName, tightest, until, usedNow } from '../state';
-import { ToolCard } from '../ToolCard';
-import type { Agent, AtWork, Chat, Command, Notice, Overview } from '../types';
+import { type View, apply, folderName, tightest, until, usedNow } from '../core/state';
+import { ToolCard } from '../chat/ToolCard';
+import type { Agent, AtWork, Chat, Command, Notice, Overview } from '../core/types';
 import { NotPaired, api } from './bridge';
 import { ChatPage } from './ChatPage';
 

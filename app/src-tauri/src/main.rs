@@ -1,20 +1,27 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod dictation;
+
 use std::sync::Arc;
 
 use serde_json::Value;
 use slave_core::api;
 use slave_core::runtime::{Runtime, Timing};
-use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 
 #[tauri::command]
 async fn call(
+    app: AppHandle,
     runtime: State<'_, Arc<Runtime>>,
     name: String,
     args: Value,
 ) -> Result<Value, String> {
-    api::call(&runtime, &name, args).await
+    let answer = api::call(&runtime, &name, args).await?;
+    if name == "set_config" {
+        dictation::listen(&app, &runtime.config().voice)?;
+    }
+    Ok(answer)
 }
 
 #[tauri::command]
@@ -30,7 +37,14 @@ fn main() {
     slave_core::run_if_asked();
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![call, pick_folder])
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .invoke_handler(tauri::generate_handler![
+            call,
+            pick_folder,
+            dictation::dictating,
+            dictation::write_here,
+            dictation::may_type
+        ])
         .setup(|app| {
             let handle = app.handle().clone();
             let sink = Box::new(move |notice| {
@@ -44,14 +58,20 @@ fn main() {
                 pages.get(path.into()).map(|page| (page.bytes, page.mime_type))
             }));
             tauri::async_runtime::spawn(Runtime::open_phone(runtime.clone()));
+            if let Err(e) = dictation::listen(app.handle(), &runtime.config().voice) {
+                eprintln!("speaking in any app: {e}");
+            }
             app.manage(runtime);
             Ok(())
         })
         .build(tauri::generate_context!())
         .expect("Slave could not start");
-    app.run(|app, event| {
-        if let RunEvent::Exit = event {
-            app.state::<Arc<Runtime>>().shutdown();
+    app.run(|app, event| match event {
+        // the small window for dictation would keep Slave running unseen
+        RunEvent::WindowEvent { label, event: WindowEvent::Destroyed, .. } if label == "main" => {
+            app.exit(0);
         }
+        RunEvent::Exit => app.state::<Arc<Runtime>>().shutdown(),
+        _ => {}
     });
 }

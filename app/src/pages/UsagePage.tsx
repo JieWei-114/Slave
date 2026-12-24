@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
-import { api } from './bridge';
-import { sum, tokens, usedNow } from './state';
-import { LocalUse } from './UsagePanel';
-import type { Agent, Overview, Spent } from './types';
-import type { Run } from './useDraft';
+import { api } from '../core/bridge';
+import { sum, tokens, usedNow } from '../core/state';
+import { LocalUse } from '../UsagePanel';
+import type { Agent, Overview, Spent } from '../core/types';
+import type { Run } from '../ui/useDraft';
 
 const RANGES = { 1: 'Today', 7: '7 days', 30: '30 days' };
 

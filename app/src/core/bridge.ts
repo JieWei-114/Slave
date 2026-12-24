@@ -1,7 +1,7 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { View } from './state';
-import type { Access, Agent, Chat, Command, Config, Did, Exam, Exercise, Folder, Found, Notice, Overview, PhoneState, Plan, Rule } from './types';
+import type { Access, Agent, Chat, Command, Config, Did, Exam, Exercise, Folder, Found, Notice, Overview, PhoneState, Plan, Rule, VoiceState } from './types';
 
 /** In a browser (tests only) the same backend is reached over HTTP; the page's #hash is its token. */
 const token = location.hash.slice(1);
@@ -47,11 +47,36 @@ export const api = {
   setPhone: (on: boolean, awake: boolean) => call<PhoneState>('set_phone', { on, awake }),
   pairPhone: () => call<{ code: string; picture: string; seconds: number }>('pair_phone'),
   forgetPhone: (id: string) => call<null>('forget_phone', { id }),
+  voice: () => call<VoiceState>('voice'),
+  setUpVoice: () => call<VoiceState>('set_up_voice'),
+  readers: () => call<{ name: string; language: string }[]>('readers'),
+  /** Returns when it is read, or was stopped. */
+  speak: (text: string) => call<null>('speak', { text }),
+  hush: () => call<null>('hush'),
+  /** Without sound it only gets ready. */
+  hear: (sound?: string) => call<string>('hear', { sound }),
   discuss: (id: string, text: string) => call<null>('discuss', { id, text }),
   send: (id: string, text: string) => call<null>('send', { id, text }),
   decide: (id: string, approval: string, allow: boolean, remember: boolean) =>
     call<null>('decide', { id, approval, allow, remember }),
   stop: (id: string) => call<null>('stop', { id }),
+};
+
+/** What only the app can do, not the page in a browser. */
+export const desktop = {
+  here: isTauri(),
+  /** In a browser (tests only) the test sends the event to the page itself. */
+  on: async <T>(name: string, act: (payload: T) => void): Promise<() => void> => {
+    if (isTauri()) return listen<T>(name, (event) => act(event.payload));
+    const take = (event: Event) => act((event as CustomEvent<T>).detail);
+    window.addEventListener(name, take);
+    return () => window.removeEventListener(name, take);
+  },
+  /** `on`: Escape is for Slave now. `shown`: the small window stays. */
+  dictating: (on: boolean, shown: boolean) => invoke<null>('dictating', { on, shown }),
+  /** Types it where the cursor is; false if it could only be copied. */
+  writeHere: (text: string) => invoke<boolean>('write_here', { text }),
+  mayType: (ask: boolean) => (isTauri() ? invoke<boolean>('may_type', { ask }) : Promise.resolve(false)),
 };
 
 export const pickFolder = (): Promise<string | null> =>

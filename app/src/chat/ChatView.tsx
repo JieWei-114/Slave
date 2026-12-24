@@ -2,12 +2,13 @@ import { useLayoutEffect, useRef } from 'react';
 import { Answer } from './Answer';
 import { Composer } from './Composer';
 import { MemberCard } from './MemberCard';
-import { Popover } from './Popover';
+import { Popover } from '../ui/Popover';
+import { ReadButton } from '../voice/ReadButton';
 import { SpentLine } from './SpentLine';
-import { ACCESS, type View, add, folderName, grouped, summary, tokens, waits } from './state';
+import { ACCESS, type View, add, folderName, grouped, summary, tokens, waits } from '../core/state';
 import { ToolCard } from './ToolCard';
-import type { Page } from './Sidebar';
-import type { Agent, Chat, Command, Item, Rule } from './types';
+import type { Page } from '../Sidebar';
+import type { Agent, Chat, Command, Item, Rule } from '../core/types';
 
 interface Props {
   view: View;
@@ -26,6 +27,10 @@ interface Props {
   onMember: (chat: string) => void;
   onDecide: (chat: string, approval: string, allow: boolean, remember: boolean) => void;
   onStop: () => void;
+  onError: (error: string) => void;
+  /** Text brought in from another app. */
+  given: string;
+  onGiven: () => void;
 }
 
 /** What is known of this chat but seldom needed. */
@@ -126,7 +131,7 @@ function TeamPicker({ chat, agents, rules, offline, disabled, onTeam, onPage }: 
 
 export function ChatView(props: Props) {
   const { view, agents, rules, commands, target, onAgent, onTeam } = props;
-  const { onMember, onSend, onDecide, onStop, onNew, onPage } = props;
+  const { onMember, onSend, onDecide, onStop, onNew, onPage, onError } = props;
   const { chat, items, running, access, status } = view;
   const offline = access === 'local';
   const agent = agents.find((a) => a.id === chat.agent);
@@ -163,6 +168,7 @@ export function ChatView(props: Props) {
     ) : (
       <div key={item.id} data-item={item.id} className={`item ${item.kind}${item.id === target ? ' target' : ''}`}>
         {item.kind === 'text' ? <Answer text={item.text} /> : item.text}
+        {item.kind === 'text' && !(running && item === items.at(-1)) && <ReadButton text={item.text} onError={onError} />}
       </div>
     );
 
@@ -235,6 +241,9 @@ export function ChatView(props: Props) {
         onNew={onNew}
         onPage={onPage}
         onStop={onStop}
+        onError={onError}
+        given={props.given}
+        onGiven={props.onGiven}
         onSend={(text, discuss) => {
           atEnd.current = true;
           return onSend(text, discuss);

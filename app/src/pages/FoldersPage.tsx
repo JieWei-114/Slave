@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
-import { api, pickFolder } from './bridge';
-import { ACCESS, home } from './state';
-import type { Access, Folder } from './types';
-import type { Run } from './useDraft';
+import { api, pickFolder } from '../core/bridge';
+import { ACCESS, home } from '../core/state';
+import type { Access, Folder } from '../core/types';
+import type { Run } from '../ui/useDraft';
 
 /** Who may see which folder: one place for all of them. */
 export function FoldersPage({ run }: { run: Run }) {

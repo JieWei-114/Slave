@@ -1,5 +1,5 @@
-import type { View } from '../state';
-import type { Agent, AtWork, Chat, Command, Overview } from '../types';
+import type { View } from '../core/state';
+import type { Agent, AtWork, Chat, Command, Overview } from '../core/types';
 
 /** The Mac does not know this phone, or not any more. */
 export class NotPaired extends Error {}

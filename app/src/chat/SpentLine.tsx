@@ -1,5 +1,5 @@
-import { tokens } from './state';
-import type { Spent } from './types';
+import { tokens } from '../core/state';
+import type { Spent } from '../core/types';
 
 const WHAT =
   'Tokens really used. New: read for the first time. Again: sent again with each step, much cheaper. Written: the most expensive.';

@@ -6,7 +6,7 @@ use std::convert::Infallible;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::sse::{self, Sse};
 use axum::routing::{get, post};
@@ -91,6 +91,8 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let router = Router::new()
         .route("/api/call/:name", post(call))
         .route("/api/notices", get(notices))
+        // minutes of sound
+        .layer(DefaultBodyLimit::max(16 << 20))
         .with_state(Server { runtime, notices: sender, token: token.into() });
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     axum::serve(listener, router).await?;

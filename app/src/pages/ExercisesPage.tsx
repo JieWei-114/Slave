@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
-import { api, pickFolder } from './bridge';
-import { Field, Text } from './Fields';
-import { home, score, tokens } from './state';
-import type { Agent, Attempt, Exam, Exercise, Rule } from './types';
-import type { Run } from './useDraft';
+import { api, pickFolder } from '../core/bridge';
+import { Field, Text } from '../ui/Fields';
+import { home, score, tokens } from '../core/state';
+import type { Agent, Attempt, Exam, Exercise, Rule } from '../core/types';
+import type { Run } from '../ui/useDraft';
 
 const MARKS = { passed: 'Passed', failed: 'Failed', error: 'Could not be tried' };
 const seconds = (ms: number) => `${Math.round(ms / 1000)}s`;

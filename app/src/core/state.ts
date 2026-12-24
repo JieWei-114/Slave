@@ -29,6 +29,7 @@ function step<T extends Thread>(thread: T, notice: Notice): T {
     case 'exam':
     case 'planned':
     case 'phone':
+    case 'voice':
     case 'logged':
       return thread;
     case 'item': {

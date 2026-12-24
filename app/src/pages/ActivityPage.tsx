@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
-import { api } from './bridge';
-import { folderName } from './state';
-import type { Did } from './types';
-import type { Run } from './useDraft';
+import { api } from '../core/bridge';
+import { folderName } from '../core/state';
+import type { Did } from '../core/types';
+import type { Run } from '../ui/useDraft';
 
 /** What was changed and run, by whom, and who allowed it. */
 export function ActivityPage({ run, beat, onOpen }: { run: Run; beat: number; onOpen: (chat: string) => void }) {

@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
-import { api } from './bridge';
-import { Remove, SaveBar, Setting, Table, Text } from './Fields';
-import { THEMES, type Theme, setTheme, theme } from './theme';
-import type { Command, Config } from './types';
-import { type Run, useDraft } from './useDraft';
+import { api } from '../core/bridge';
+import { Remove, SaveBar, Setting, Table, Text } from '../ui/Fields';
+import { THEMES, type Theme, setTheme, theme } from '../core/theme';
+import type { Command, Config } from '../core/types';
+import { type Run, useDraft } from '../ui/useDraft';
 
 const LIMITS: { id: keyof Config['limits']; name: string; about: string; most: number }[] = [
   { id: 'helpers_at_once', name: 'Helpers at the same time', about: '1 to 8, over all chats', most: 8 },
