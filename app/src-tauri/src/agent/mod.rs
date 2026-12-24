@@ -5,6 +5,8 @@ mod claude;
 mod codex;
 mod local;
 
+pub use codex::plan_limits as codex_limits;
+
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;

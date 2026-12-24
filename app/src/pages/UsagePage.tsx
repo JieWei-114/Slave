@@ -19,12 +19,12 @@ function Row({ name, spent, head }: { name: string; spent: Spent; head?: boolean
   );
 }
 
-export function UsagePage({ agents, run }: { agents: Agent[]; run: Run }) {
+export function UsagePage({ agents, run, beat }: { agents: Agent[]; run: Run; beat: number }) {
   const [days, setDays] = useState(7);
   const [usage, setUsage] = useState<Overview | null>(null);
   useEffect(() => {
     void run(async () => setUsage(await api.usage(days)));
-  }, [days, run]);
+  }, [days, run, beat]);
   if (!usage) return null;
 
   const { spending, plans } = usage;
@@ -40,7 +40,11 @@ export function UsagePage({ agents, run }: { agents: Agent[]; run: Run }) {
         <h1>Usage</h1>
         <p>How much of each plan is used, as its agent last said.</p>
       </header>
-      {plans.length === 0 && <p>Known after the next message to Claude or Codex.</p>}
+      {Object.entries(usage.problems).map(([plan, why]) => (
+        <p key={plan} className="wrong">
+          {plan} could not be asked: {why}
+        </p>
+      ))}
       {plans.map((plan) => (
         <section key={plan.name} className="card">
           <h2>

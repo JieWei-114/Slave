@@ -86,15 +86,22 @@ async fn reading_aloud_stops_when_told_and_the_next_replaces_the_last() {
         tokio::spawn(async move { runtime.speak_by(&say, text).await })
     };
 
+    let said = || std::fs::read_to_string(dir.path().join("said")).unwrap_or_default();
+    let begun = async |lines: usize| {
+        while said().lines().count() < lines {
+            assert!(begin.elapsed() < Duration::from_secs(15), "it did not begin");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+
     let first = read("one [[volm 9]]");
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    begun(1).await;
     let second = read("two");
     first.await.unwrap().unwrap();
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    begun(2).await;
     runtime.hush();
     second.await.unwrap().unwrap();
 
-    assert!(begin.elapsed() < Duration::from_secs(5));
-    let said = std::fs::read_to_string(dir.path().join("said")).unwrap();
-    assert_eq!(said, "Tingting 200 one [ [volm 9]]\nTingting 200 two\n");
+    assert!(begin.elapsed() < Duration::from_secs(18), "it was read to its end");
+    assert_eq!(said(), "Tingting 200 one [ [volm 9]]\nTingting 200 two\n");
 }

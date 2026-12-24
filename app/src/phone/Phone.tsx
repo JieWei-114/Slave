@@ -188,6 +188,9 @@ export function Phone() {
         onDecide={decide}
         onStop={() => run(() => api.stop(view.chat.id))}
         onSend={(text, discuss) => run(() => (discuss ? api.discuss : api.send)(view.chat.id, text))}
+        onSettle={async (item, take) => {
+          await run(() => api.settle(view.chat.id, item, take));
+        }}
         onMember={(id) =>
           run(async () => {
             const { items, running } = await api.open(id);
@@ -215,6 +218,9 @@ export function Phone() {
               {w.title || 'New chat'} <small>{w.agent}</small>
             </button>
             {w.item.tool && <ToolCard once tool={w.item.tool} onDecide={(approval, allow) => decide(w.chat, approval, allow)} />}
+            {w.item.member?.change && (
+              <button onClick={() => run(() => open(w.top))}>Look at what {w.item.member.agent} changed</button>
+            )}
           </section>
         ))}
         {projects.map((project) => (

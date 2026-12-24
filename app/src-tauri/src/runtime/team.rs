@@ -7,6 +7,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -14,11 +15,12 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, oneshot};
 
+use super::copy::{self, Copy, Taken};
 use super::{Ask, Runtime, end, lock, now};
 use crate::config::AgentKind;
 use crate::rules::{self, Rule};
 use crate::store::Chat;
-use crate::types::{Action, Item, ItemKind, Member, Spent, ToolStatus, Usage};
+use crate::types::{Action, Item, ItemKind, Member, Review, Spent, ToolStatus, Usage};
 
 pub const FLAG: &str = "--team-tool";
 /// As the agents know it: tools of this server are Slave's own.
@@ -71,6 +73,8 @@ pub(super) struct Job {
     pub changes: bool,
     pub follow_up: Option<usize>,
     pub note: String,
+    /// Works there, and not in the folder itself.
+    pub copy: Option<PathBuf>,
 }
 
 /// A job that is shown under the lead, and not begun.
@@ -89,6 +93,8 @@ pub(super) struct Outcome {
     pub name: String,
     pub status: ToolStatus,
     pub answer: String,
+    /// Its card under the lead.
+    pub item: Item,
 }
 
 const CHECK: &str = "You check another assistant's work. Below are the task it was given, its \
@@ -99,9 +105,14 @@ PROBLEM, list each fault with file and line and how you know. Under 3000 charact
 
 const LOOK: &str = "Do not change any file; an edit will be refused.";
 const CHANGE: &str = "Make the change in the files and check that it works.";
+const ALONE: &str = "Others change other parts at the same time, so you work in a copy of the \
+project that only you change: write there and nowhere else, there is no network, and nobody can be \
+asked. Read CLAUDE.md or AGENTS.md first if there is one. Commit nothing: what differs at the end \
+is shown to the user.";
 
-fn briefing(task: &Task) -> String {
+fn briefing(task: &Task, alone: bool) -> String {
     let mode = if task.changes { CHANGE } else { LOOK };
+    let mode = if alone { format!("{mode} {ALONE}") } else { mode.into() };
     if task.follow_up.is_some() {
         return format!(
             "{mode} Again, only your last message is seen.\n\nThe task:\n\n{}",
@@ -324,7 +335,9 @@ fails, and has the result checked where the user wants that.{by_rule}"
         - The decision is risky, and you want a second opinion that did not see yours.\n\
         - The user asked for it.\n\
         Never for a small edit, a single file, or a command you could run. Tasks of one call run at the \
-        same time; those that change files take turns. Check what matters in the answers. To ask more \
+        same time. Two or more that change files each work in a copy of the folder; the user looks at each result \
+        and takes it into the folder or not, and you are told which. So give them parts that do not touch the same lines, \
+        and check the whole when they are in. Check what matters in the answers. To ask more \
         about an answer, give `follow_up` the number it came with: that helper still knows what it read, a new one starts \
         from nothing.\n\
         Your helpers:{list}{by_rule}"),
@@ -404,23 +417,27 @@ the user what is left."
         let who = who.collect::<Result<Vec<_>, _>>()?;
         // all are shown at once, in the order given
         let mut working = vec![];
+        let (mut copies, why) = self.copies_for(&chat, &tasks).await;
         for (task, (mut agents, check)) in tasks.into_iter().zip(who) {
+            let copy = if task.changes { copies.pop() } else { None };
+            let place = copy.as_ref().map(|c| c.project.clone());
             let first = self.start(
                 &chat,
                 Job {
                     agent: agents.remove(0),
                     shown: task.task.clone(),
-                    told: briefing(&task),
+                    told: briefing(&task, copy.is_some()),
                     changes: task.changes,
                     follow_up: task.follow_up,
-                    note: String::new(),
+                    note: if task.changes { why.clone() } else { String::new() },
+                    copy: place,
                 },
             );
             let (runtime, chat) = (self.clone(), chat.clone());
             working.push(tokio::spawn(async move {
                 match first {
                     Ok(first) => {
-                        runtime.see_through(turn, &chat, &task, first, agents, check).await
+                        runtime.see_through(turn, &chat, &task, first, agents, check, copy).await
                     }
                     Err(e) => format!("## It could not start\n{e}"),
                 }
@@ -434,6 +451,7 @@ the user what is left."
     }
 
     /// One task to its end: the next agent when one fails, the check, and one round of repair.
+    #[allow(clippy::too_many_arguments)]
     async fn see_through(
         self: &Arc<Self>,
         turn: u64,
@@ -442,7 +460,29 @@ the user what is left."
         first: Begun,
         others: Vec<String>,
         check: Option<String>,
+        copy: Option<Copy>,
     ) -> String {
+        let place = copy.as_ref().map(|c| c.project.clone());
+        let (mut told, last) =
+            self.to_the_end(turn, chat, task, first, others, check, place.as_ref()).await;
+        if let Some(copy) = copy {
+            self.leave(&copy.project);
+            told = format!("{told}\n[Slave: {}]", self.review(turn, chat, copy, last).await);
+        }
+        told
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn to_the_end(
+        self: &Arc<Self>,
+        turn: u64,
+        chat: &Chat,
+        task: &Task,
+        first: Begun,
+        others: Vec<String>,
+        check: Option<String>,
+        place: Option<&PathBuf>,
+    ) -> (String, Outcome) {
         let wanted = || self.turn(&chat.id) == Some(turn);
         let section = |o: &Outcome, what: &str| {
             format!("## Helper {}, {}{what}\n{}", o.number, o.name, o.answer)
@@ -458,12 +498,13 @@ the user what is left."
                 told: format!(
                     "{}\n\nAnother assistant began this and failed; it may have left changes in the \
 files. The end of its answer:\n{}",
-                    briefing(task),
+                    briefing(task, place.is_some()),
                     done.answer
                 ),
                 changes: task.changes,
                 follow_up: None,
                 note: format!("instead of {}", done.name),
+                copy: place.cloned(),
             };
             match self.start(chat, job) {
                 Ok(begun) => done = self.finish(turn, begun).await,
@@ -472,7 +513,7 @@ files. The end of its answer:\n{}",
         }
         let mut told = section(&done, "");
         let check = check.filter(|c| *c != done.agent && done.status == ToolStatus::Done);
-        let Some(checker) = check else { return told };
+        let Some(checker) = check else { return (told, done) };
         let mut checked: Option<Outcome> = None;
         for round in 0..2 {
             if !wanted() {
@@ -488,6 +529,7 @@ files. The end of its answer:\n{}",
                 changes: false,
                 follow_up: checked.as_ref().map(|c| c.number),
                 note: format!("checks {}", done.name),
+                copy: place.cloned(),
             };
             let Ok(begun) = self.start(chat, job) else { break };
             let verdict = self.finish(turn, begun).await;
@@ -508,6 +550,7 @@ it if it is right, say why if it is not. Then give your whole answer again, corr
                 changes: task.changes,
                 follow_up: Some(done.number),
                 note: format!("after {}'s check", verdict.name),
+                copy: place.cloned(),
             };
             let Ok(begun) = self.start(chat, job) else { break };
             done = self.finish(turn, begun).await;
@@ -517,11 +560,160 @@ it if it is right, say why if it is not. Then give your whole answer again, corr
             }
             checked = Some(verdict);
         }
-        told
+        (told, done)
+    }
+
+    /// Offline ones lie where no agent that needs the internet can read.
+    pub(super) fn copies_in(&self, offline: bool) -> PathBuf {
+        if offline { self.data.join("local/copies") } else { self.data.join("copies") }
+    }
+
+    /// A copy for each task that changes files, when there are several. Without them they take
+    /// turns in the folder, and the second value says why.
+    async fn copies_for(&self, chat: &Chat, tasks: &[Task]) -> (Vec<Copy>, String) {
+        let wanted = tasks.iter().filter(|t| t.changes).count();
+        if wanted < 2 {
+            return (vec![], String::new());
+        }
+        let made = async {
+            let project = self.config().project(&chat.project)?;
+            let offline = self.offline(&chat.project)?;
+            let kind = if offline { AgentKind::Local } else { AgentKind::ClaudeCli };
+            let (closed, copies) = (self.closed_to(kind)?, self.copies_in(offline));
+            let make =
+                move || (0..wanted).map(|_| Copy::make(&copies, &project, &closed)).collect();
+            tokio::task::spawn_blocking(make).await.map_err(|e| e.to_string())?
+        };
+        match made.await {
+            Ok(copies) => (copies, String::new()),
+            Err(e) => (vec![], format!("takes turns: {e}")),
+        }
+    }
+
+    /// Nobody works in this copy any more. Who goes on later does so in the folder, and is told
+    /// anew what was said: an agent knows its conversation only in the place it was held.
+    fn leave(&self, place: &PathBuf) {
+        let mut copies = lock(&self.copies);
+        let gone: Vec<String> =
+            copies.iter().filter(|(_, p)| *p == place).map(|(id, _)| id.clone()).collect();
+        for id in gone {
+            copies.remove(&id);
+            let _ = lock(&self.store).forget_places(&id);
+        }
+    }
+
+    /// Shows the user what was changed in a copy, and waits for what they do with it. Gives what
+    /// the lead is to know.
+    async fn review(&self, turn: u64, lead: &Chat, copy: Copy, done: Outcome) -> String {
+        let finished = tokio::task::spawn_blocking(move || copy.finish()).await;
+        let change = match finished.map_err(|e| e.to_string()).and_then(|change| change) {
+            Ok(Some(change)) => change,
+            Ok(None) => return "it changed no file".into(),
+            Err(e) => return format!("what it changed is lost: {e}"),
+        };
+        let mut item = done.item;
+        // deleted in the meantime
+        if lock(&self.store).chat(&lead.id).is_err() {
+            for offline in [false, true] {
+                copy::forget(&self.copies_in(offline), &change.id);
+            }
+            return String::new();
+        }
+        if let Some(member) = &mut item.member {
+            member.change = Some(change);
+        }
+        let (sender, mut settled) = oneshot::channel();
+        lock(&self.reviews).insert(item.id.clone(), sender);
+        self.show(&lead.id, item.clone());
+        let change = loop {
+            tokio::select! {
+                change = &mut settled => break change.ok(),
+                () = tokio::time::sleep(Duration::from_millis(500)) => {
+                    if self.turn(&lead.id) != Some(turn) {
+                        break None;
+                    }
+                }
+            }
+        };
+        lock(&self.reviews).remove(&item.id);
+        let Some(change) = change else { return "the user has not decided on its changes".into() };
+        let files = change.files.join("; ");
+        match change.review {
+            Review::Taken => format!("the user took its changes; now in the folder: {files}"),
+            _ if !change.clash.is_empty() => format!(
+                "its changes are NOT in the folder: they touch the same lines as what is there \
+now, in {}. If they are still wanted, do them again on the files as they are",
+                change.clash.join("; ")
+            ),
+            _ => "the user looked at its changes and left them out; they are NOT in the folder. \
+Do not do them again without asking"
+                .into(),
+        }
+    }
+
+    /// The user takes a change into the folder, or leaves it out. One that clashes goes on
+    /// waiting, and says with what.
+    pub async fn settle(
+        &self,
+        lead: &str,
+        item: &str,
+        take: bool,
+        who: &str,
+    ) -> Result<(), String> {
+        let chat = lock(&self.store).chat(lead)?;
+        let folder = lock(&self.changing).entry(chat.project.clone()).or_default().clone();
+        let _alone =
+            folder.try_lock().map_err(|_| "the files are being changed; try again in a moment")?;
+        // read with the folder held: a second press finds it settled
+        let items = lock(&self.store).items(lead)?;
+        let item = items.into_iter().find(|i| i.id == item);
+        let mut item = item.ok_or("this is not in the chat")?;
+        let change = item.member.as_mut().and_then(|m| m.change.as_mut());
+        let change = change.filter(|c| c.review == Review::Waiting);
+        let change = change.ok_or("this was answered already")?;
+        let offline = self.offline(&chat.project)?;
+        let copies = [offline, !offline].map(|o| self.copies_in(o));
+        // the folder may have been closed to online agents since
+        let copies = copies.iter().find(|c| c.join(&change.id).exists()).unwrap_or(&copies[0]);
+        if take {
+            let project = self.config().project(&chat.project)?;
+            let kind = if offline { AgentKind::Local } else { AgentKind::ClaudeCli };
+            let (closed, copies, wanted) = (self.closed_to(kind)?, copies.clone(), change.clone());
+            let work = move || copy::take(&copies, &project, &closed, &wanted);
+            let taken = tokio::task::spawn_blocking(work).await.map_err(|e| e.to_string())??;
+            if let Taken::Clash(files) = taken {
+                change.clash = files;
+                self.show(lead, item);
+                return Ok(());
+            }
+            change.clash.clear();
+        }
+        change.review = if take { Review::Taken } else { Review::Left };
+        copy::forget(copies, &change.id);
+        let settled = change.clone();
+        let whose = item.member.as_ref().map(|m| m.agent.clone()).unwrap_or_default();
+        let id = item.id.clone();
+        self.show(lead, item);
+        if let Some(wait) = lock(&self.reviews).remove(&id) {
+            let _ = wait.send(settled.clone());
+        }
+        let did = if take { "took" } else { "left out" };
+        let what = format!("{did} the changes of {whose}: {}", settled.files.join(", "));
+        self.log(who, lead, &chat.project, &what, "")
+    }
+
+    /// With a chat goes what waits in it.
+    pub(super) fn forget_changes(&self, lead: &str) {
+        let items = lock(&self.store).items(lead).unwrap_or_default();
+        for change in items.into_iter().filter_map(|i| i.member?.change) {
+            for offline in [false, true] {
+                copy::forget(&self.copies_in(offline), &change.id);
+            }
+        }
     }
 
     /// Shows a job under the lead.
-    pub(super) fn start(&self, lead: &Chat, job: Job) -> Result<Begun, String> {
+    pub(super) fn start(&self, lead: &Chat, mut job: Job) -> Result<Begun, String> {
         let name = self.config().agent(&job.agent).map_or(job.agent.clone(), |a| a.name.clone());
         let (number, child, turn) = {
             let store = lock(&self.store);
@@ -563,7 +755,20 @@ it if it is right, say why if it is not. Then give your whole answer again, corr
             changes: job.changes,
             status: ToolStatus::Running,
             spent: Spent::default(),
+            change: None,
         });
+        if let Some(place) = &job.copy {
+            // the lead names files by where it is itself
+            job.told = job.told.replace(&lead.project, &place.display().to_string());
+            let old = lock(&self.copies).insert(child.id.clone(), place.clone());
+            // it began somewhere else, where its conversation stays
+            if job.follow_up.is_some() && old.as_ref() != Some(place) {
+                if let Some(live) = lock(&self.live).remove(&child.id) {
+                    end(live.pid);
+                }
+                lock(&self.store).forget_places(&child.id)?;
+            }
+        }
         self.show(&lead.id, item.clone());
         Ok(Begun { job, number, name, child, item })
     }
@@ -580,8 +785,13 @@ it if it is right, say why if it is not. Then give your whole answer again, corr
             }
             Err(e) => (ToolStatus::Failed, e),
         };
+        let answer = match &job.copy {
+            Some(place) => answer.replace(&place.display().to_string(), &child.project),
+            None => answer,
+        };
         // a local model stays loaded for the next task until it is idle for long enough
-        if self.config().agent(&job.agent).is_none_or(|a| a.kind != AgentKind::Local) {
+        let local = self.config().agent(&job.agent).is_some_and(|a| a.kind == AgentKind::Local);
+        if !local || job.copy.is_some() {
             if let Some(live) = lock(&self.live).remove(&child.id) {
                 end(live.pid);
             }
@@ -592,8 +802,8 @@ it if it is right, say why if it is not. Then give your whole answer again, corr
             member.spent = spent - child.spent;
         }
         item.text.clone_from(&answer);
-        self.show(&lead, item);
-        Outcome { agent: job.agent, number, name, status, answer }
+        self.show(&lead, item.clone());
+        Outcome { agent: job.agent, number, name, status, answer, item }
     }
 
     async fn work(
@@ -605,7 +815,8 @@ it if it is right, say why if it is not. Then give your whole answer again, corr
     ) -> Result<(), String> {
         let folder = lock(&self.changing).entry(child.project.clone()).or_default().clone();
         // two that change the same files at once would undo each other's work
-        let _alone = if job.changes { Some(folder.lock().await) } else { None };
+        let _alone =
+            if job.changes && job.copy.is_none() { Some(folder.lock().await) } else { None };
         let _place = self.places.acquire().await.map_err(|e| e.to_string())?;
         if self.turn(lead) != Some(turn) {
             return Err("Not started: the user stopped this.".into());

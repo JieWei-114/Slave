@@ -21,6 +21,16 @@ export interface Member {
   changes: boolean;
   status: ToolStatus;
   spent: Spent;
+  /** What it changed in a copy of its own. */
+  change?: Change;
+}
+
+export interface Change {
+  files: string[];
+  diff: string;
+  review: 'waiting' | 'taken' | 'left';
+  /** Files that were changed in the same places since: it could not be brought in. */
+  clash?: string[];
 }
 
 export interface Item {
@@ -121,6 +131,8 @@ export interface VoiceState {
 export interface Overview {
   spending: { day: string; agent: string; spent: Spent }[];
   plans: { name: string; at: number; limits: Usage['limits'] }[];
+  /** Why a plan could not be asked, by its name. */
+  problems: Record<string, string>;
   today: string;
   /** Bytes of memory the local model takes now; null if it is not there. */
   local: number | null;
@@ -227,4 +239,5 @@ export type Notice = { chat: string } & (
   | { type: 'phone' }
   | { type: 'voice' }
   | { type: 'logged' }
+  | { type: 'plans' }
 );

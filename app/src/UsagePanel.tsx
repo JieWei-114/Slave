@@ -25,11 +25,16 @@ export function LocalUse({ agents, usage }: { agents: Agent[]; usage: Overview }
   );
 }
 
+const trouble = (problem: string) =>
+  /401|expired|sign|log ?in|auth/i.test(problem) ? 'sign in again' : /^(not |this account)/.test(problem) ? problem.replace('this account has ', '') : 'no answer';
+
 /** Always in sight: how much of each plan is left, and what runs on this machine. */
-export function UsagePanel({ agents, busy, onPage, onError }: {
+export function UsagePanel({ agents, busy, beat, onPage, onError }: {
   agents: Agent[];
   /** Agents at work: when one ends, there is something new. */
   busy: number;
+  /** Moves on when the plans were asked. */
+  beat: number;
   onPage: (page: Page) => void;
   onError: (error: string) => void;
 }) {
@@ -43,7 +48,7 @@ export function UsagePanel({ agents, busy, onPage, onError }: {
     look();
     const every = setInterval(look, 30_000);
     return () => clearInterval(every);
-  }, [busy, onError]);
+  }, [busy, beat, onError]);
   if (!usage) return null;
 
   const { today, week } = local(agents, usage);
@@ -53,9 +58,12 @@ export function UsagePanel({ agents, busy, onPage, onError }: {
         const plan = usage.plans.find((p) => p.name === name);
         const limit = plan && tightest(plan.limits, now);
         const percent = limit ? usedNow(limit, now) : 0;
+        const problem = usage.problems[name];
         const title = plan
           ? `${plan.limits.map((l) => `${l.label}: ${usedNow(l, now)}%`).join(', ')}. Heard ${new Date(plan.at).toLocaleString()}`
-          : `Known after the next message to ${name}`;
+          : problem
+            ? `${name} says: ${problem}`
+            : `Asking ${name}`;
         return (
           <button key={name} title={title} onClick={() => onPage('usage')}>
             <span className="name">{name}</span>
@@ -66,7 +74,7 @@ export function UsagePanel({ agents, busy, onPage, onError }: {
                 <b className={percent >= 80 ? 'high' : ''}>{percent}%</b>
               </>
             ) : (
-              <small>not known yet</small>
+              <small>{problem ? trouble(problem) : 'asking…'}</small>
             )}
           </button>
         );

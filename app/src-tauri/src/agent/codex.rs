@@ -45,6 +45,25 @@ pub struct Codex {
     refused: bool,
 }
 
+/// The windows of the plan, as Codex reports them.
+pub fn plan_limits(limits: &Value) -> Vec<Limit> {
+    ["primary", "secondary"]
+        .iter()
+        .filter_map(|key| {
+            let window = &limits[key];
+            let label = match window["windowDurationMins"].as_u64()? {
+                m if m % 1440 == 0 => format!("{}d", m / 1440),
+                m => format!("{}h", m / 60),
+            };
+            Some(Limit {
+                label,
+                used_percent: window["usedPercent"].as_f64()?,
+                resets_at: window["resetsAt"].as_i64(),
+            })
+        })
+        .collect()
+}
+
 impl Codex {
     pub fn new(
         model: Option<String>,
@@ -138,21 +157,7 @@ impl Codex {
     }
 
     fn limits(&mut self, limits: &Value) -> Vec<Step> {
-        self.usage.limits = ["primary", "secondary"]
-            .iter()
-            .filter_map(|key| {
-                let window = &limits[key];
-                let label = match window["windowDurationMins"].as_u64()? {
-                    m if m % 1440 == 0 => format!("{}d", m / 1440),
-                    m => format!("{}h", m / 60),
-                };
-                Some(Limit {
-                    label,
-                    used_percent: window["usedPercent"].as_f64()?,
-                    resets_at: window["resetsAt"].as_i64(),
-                })
-            })
-            .collect();
+        self.usage.limits = plan_limits(limits);
         vec![Step::Usage(self.usage.clone())]
     }
 

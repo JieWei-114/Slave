@@ -24,6 +24,7 @@ interface Props {
   onSend: (text: string, discuss: boolean) => Promise<boolean>;
   onTeam: (team: string[]) => void;
   /** The steps of a helper that is done are wanted. */
+  onSettle: (item: string, take: boolean) => Promise<void>;
   onMember: (chat: string) => void;
   onDecide: (chat: string, approval: string, allow: boolean, remember: boolean) => void;
   onStop: () => void;
@@ -131,7 +132,7 @@ function TeamPicker({ chat, agents, rules, offline, disabled, onTeam, onPage }: 
 
 export function ChatView(props: Props) {
   const { view, agents, rules, commands, target, onAgent, onTeam } = props;
-  const { onMember, onSend, onDecide, onStop, onNew, onPage, onError } = props;
+  const { onSettle, onMember, onSend, onDecide, onStop, onNew, onPage, onError } = props;
   const { chat, items, running, access, status } = view;
   const offline = access === 'local';
   const agent = agents.find((a) => a.id === chat.agent);
@@ -161,6 +162,7 @@ export function ChatView(props: Props) {
         answer={item.text}
         thread={view.members[item.member.chat]}
         onOpen={onMember}
+        onSettle={(take) => onSettle(item.id, take)}
         onDecide={onDecide}
       />
     ) : item.tool ? (

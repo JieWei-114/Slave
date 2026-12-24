@@ -27,7 +27,7 @@ use tokio_stream::{Stream, StreamExt};
 use super::{Event, Notice, Runtime, find, lock, now};
 use crate::api;
 use crate::store::Paired;
-use crate::types::Item;
+use crate::types::{Item, Review};
 
 /// The same each time: Tailscale is told of it once.
 pub const PORT: u16 = 47_217;
@@ -347,7 +347,9 @@ impl Runtime {
             let config = self.config();
             let agent = config.agent(&chat.agent).map_or(&chat.agent, |a| &a.name);
             for item in items {
-                if item.tool.as_ref().is_some_and(|t| t.approval.is_some()) {
+                let change = item.member.as_ref().and_then(|m| m.change.as_ref());
+                let review = change.is_some_and(|c| c.review == Review::Waiting);
+                if review || item.tool.as_ref().is_some_and(|t| t.approval.is_some()) {
                     at_work.waiting.push(Waiting {
                         chat: id.clone(),
                         top: top.clone(),
@@ -397,6 +399,11 @@ impl Runtime {
                 self.log(&phone.name, &id, &chat.project, &format!("{said}: {what}"), "")?;
                 // for the rest of a chat only at the Mac
                 self.decide(&id, &approval, allow, false);
+                return Ok(Value::Null);
+            }
+            "settle" => {
+                let (item, take) = (text("item"), args["take"] == true);
+                self.settle(&id, &item, take, &phone.name).await?;
                 return Ok(Value::Null);
             }
             _ => return Err("this can only be done on the Mac".into()),

@@ -116,6 +116,13 @@ struct Decide {
     remember: bool,
 }
 
+#[derive(Deserialize)]
+struct Settle {
+    id: String,
+    item: String,
+    take: bool,
+}
+
 fn read<T: DeserializeOwned>(args: Value) -> Result<T, String> {
     serde_json::from_value(args).map_err(|e| e.to_string())
 }
@@ -176,7 +183,10 @@ pub async fn call(runtime: &Arc<Runtime>, name: &str, args: Value) -> Result<Val
         "set_commands" => Ok(json!(runtime.set_commands(read::<Commands>(args)?.commands)?)),
         "config" => Ok(json!(*runtime.config())),
         "set_config" => Ok(json!(*runtime.set_config(read::<Settings>(args)?.config)?)),
-        "usage" => Ok(json!(runtime.overview(read::<Days>(args)?.days)?)),
+        "usage" => {
+            runtime.ask_plans();
+            Ok(json!(runtime.overview(read::<Days>(args)?.days)?))
+        }
         "search" => Ok(json!(runtime.search(&read::<Words>(args)?.words)?)),
         "plans" => Ok(json!(runtime.plans()?)),
         "set_plans" => Ok(json!(runtime.set_plans(read::<Plans>(args)?.plans)?)),
@@ -223,6 +233,10 @@ pub async fn call(runtime: &Arc<Runtime>, name: &str, args: Value) -> Result<Val
         "decide" => {
             let Decide { id, approval, allow, remember } = read(args)?;
             runtime.decide_here(&id, &approval, allow, remember).map(|()| Value::Null)
+        }
+        "settle" => {
+            let Settle { id, item, take } = read(args)?;
+            Ok(json!(runtime.settle(&id, &item, take, "You").await?))
         }
         "stop" => {
             runtime.stop(&read::<Id>(args)?.id);

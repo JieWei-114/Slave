@@ -7,6 +7,7 @@ import { UsagePanel } from './UsagePanel';
 export const PAGES = {
   schedule: 'Schedule',
   activity: 'Activity',
+  guide: 'Guide',
   settings: 'Settings',
   agents: 'Agents',
   folders: 'Folders',
@@ -24,6 +25,7 @@ interface Props {
   agents: Agent[];
   chats: Chat[];
   busy: Set<string>;
+  beat: number;
   current?: string;
   page: Page;
   onPage: (page: Page) => void;
@@ -58,7 +60,7 @@ export function SetupTabs({ page, onPage }: { page: Page; onPage: (page: Page) =
 }
 
 export function Sidebar(props: Props) {
-  const { agents, chats, busy, current, page, onPage, onError, onOpen, onCreate, onFolder, onRemove, onHide } = props;
+  const { agents, chats, busy, beat, current, page, onPage, onError, onOpen, onCreate, onFolder, onRemove, onHide } = props;
   const [removing, setRemoving] = useState('');
   const [words, setWords] = useState('');
   const [found, setFound] = useState<Found[] | null>(null);
@@ -158,13 +160,16 @@ export function Sidebar(props: Props) {
           </section>
         ))}
       </div>
-      <UsagePanel agents={agents} busy={busy.size} onPage={onPage} onError={onError} />
+      <UsagePanel agents={agents} busy={busy.size} beat={beat} onPage={onPage} onError={onError} />
       <div className="pages">
         <button className={page === 'schedule' ? 'on' : ''} onClick={() => onPage('schedule')}>
           {PAGES.schedule}
         </button>
         <button className={page === 'activity' ? 'on' : ''} onClick={() => onPage('activity')}>
           {PAGES.activity}
+        </button>
+        <button className={page === 'guide' ? 'on' : ''} title="How to use it, and shortcuts (⌘/)" onClick={() => onPage('guide')}>
+          {PAGES.guide}
         </button>
         <button className={SETUP.some((id) => id === page) ? 'on' : ''} onClick={() => onPage('settings')}>
           {PAGES.settings}

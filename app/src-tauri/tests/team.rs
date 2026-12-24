@@ -105,6 +105,10 @@ fn agent(args: &[String]) {
                 std::thread::sleep(Duration::from_millis(rest.parse().unwrap()));
                 answer("slept");
             }
+            "see" => {
+                let there = |file: &&str| std::fs::exists(file).unwrap();
+                answer(&rest.split(' ').filter(there).collect::<Vec<_>>().join(" "));
+            }
             "remember" => answer(if resumed { "I was here before" } else { "I am new" }),
             _ => answer(&format!(
                 "{} tool, told: {text}",
@@ -343,6 +347,138 @@ async fn looking_never_changes_files_and_changing_asks_and_takes_turns() {
     assert!(changed[1].text.contains("Files it changed: f"), "{}", changed[1].text);
 }
 
+/// A git project with a commit, a change that is not in it, and a file git ignores.
+fn in_git(b: &Bench) {
+    let git = |args: &str| {
+        let done = Command::new("git").arg("-C").arg(&b.project).args(args.split(' ')).output();
+        assert!(done.unwrap().status.success(), "{args}");
+    };
+    for (name, text) in [("f", "1\n"), ("g", "1\n"), (".gitignore", "installed\n")] {
+        std::fs::write(b.path(name), text).unwrap();
+    }
+    git("init -q");
+    git("add .");
+    git("-c user.name=t -c user.email=t@t commit -qm first");
+    std::fs::write(b.path("g"), "not committed\n").unwrap();
+    std::fs::create_dir(b.path("installed")).unwrap();
+    std::fs::write(b.path("installed/x"), "").unwrap();
+}
+
+fn all_files(folder: &std::path::Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut files = vec![];
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files.extend(all_files(&path));
+        } else {
+            files.push((path.clone(), std::fs::read(path).unwrap()));
+        }
+    }
+    files.sort();
+    files
+}
+
+impl Bench {
+    /// Until this many changes wait for the user: their items, by the file each changed.
+    async fn changes(&mut self, tasks: Value, wanted: usize) -> Vec<(String, String)> {
+        self.runtime.send(&self.lead, &format!("delegate {tasks}")).unwrap();
+        let mut waiting = vec![];
+        while waiting.len() < wanted {
+            let found = self.next(|n| match &n.event {
+                Event::Item { item } => {
+                    assert!(item.tool.as_ref().is_none_or(|t| t.approval.is_none()), "it asked");
+                    let change = item.member.as_ref()?.change.as_ref()?;
+                    Some((change.files.join(" "), item.id.clone()))
+                }
+                _ => None,
+            });
+            waiting.push(found.await);
+        }
+        waiting.sort();
+        waiting
+    }
+
+    async fn told(&mut self) -> String {
+        let lead = self.lead.clone();
+        self.next(|n| {
+            (n.chat == lead && matches!(n.event, Event::Running { running: false })).then_some(())
+        })
+        .await;
+        self.runtime.open(&lead).unwrap().1.pop().unwrap().text
+    }
+}
+
+async fn several_change_files_at_once_and_only_what_the_user_takes_comes_in() {
+    let mut b = bench();
+    in_git(&b);
+    let repository = all_files(&b.project.join(".git"));
+    let write =
+        |file: &str| json!({"agent": "cheap", "task": format!("write {file}"), "changes": true});
+
+    // by its full path, as leads do
+    let waiting = b.changes(json!([write(&b.path("f")), write("new")]), 2).await;
+
+    assert_eq!([&waiting[0].0, &waiting[1].0], ["f", "new"], "the user's own change is not theirs");
+    assert_eq!(std::fs::read_to_string(b.path("f")).unwrap(), "1\n");
+    // the user goes on working in the meantime
+    std::fs::write(b.path("mine"), "").unwrap();
+    b.runtime.settle(&b.lead, &waiting[0].1, true, "You").await.unwrap();
+    assert!(b.runtime.settle(&b.lead, &waiting[0].1, true, "You").await.is_err(), "once is enough");
+    b.runtime.settle(&b.lead, &waiting[1].1, false, "You").await.unwrap();
+    let told = b.told().await;
+
+    assert!(told.contains("took its changes; now in the folder: f]"), "{told}");
+    assert!(told.contains("left them out"), "{told}");
+    assert_eq!(std::fs::read_to_string(b.path("f")).unwrap(), "x");
+    assert_eq!(std::fs::read_to_string(b.path("g")).unwrap(), "not committed\n");
+    assert!(std::fs::exists(b.path("mine")).unwrap() && !std::fs::exists(b.path("new")).unwrap());
+    assert!(repository == all_files(&b.project.join(".git")), "the repository was written to");
+    let left = std::fs::read_dir(b._dir.path().join("data/copies")).unwrap().count();
+    assert_eq!(left, 0, "copies are left behind");
+    let again = json!([{"agent": "cheap", "task": "remember", "follow_up": 1}]);
+    b.runtime.send(&b.lead, &format!("delegate {again}")).unwrap();
+    assert!(b.told().await.contains("I am new"), "its conversation was held in the copy");
+}
+
+async fn a_change_that_clashes_writes_nothing_and_the_lead_is_told() {
+    let mut b = bench();
+    in_git(&b);
+    let write =
+        |file: &str| json!({"agent": "cheap", "task": format!("write {file}"), "changes": true});
+    let waiting = b.changes(json!([write("f"), write("new")]), 2).await;
+    std::fs::write(b.path("f"), "mine\n").unwrap();
+
+    b.runtime.settle(&b.lead, &waiting[0].1, true, "You").await.unwrap();
+    assert_eq!(std::fs::read_to_string(b.path("f")).unwrap(), "mine\n");
+    b.runtime.settle(&b.lead, &waiting[0].1, false, "You").await.unwrap();
+    b.runtime.settle(&b.lead, &waiting[1].1, true, "You").await.unwrap();
+
+    let told = b.told().await;
+    assert!(told.contains("same lines as what is there now, in f."), "{told}");
+    assert_eq!(std::fs::read_to_string(b.path("new")).unwrap(), "x");
+}
+
+async fn a_copy_has_no_closed_folder_and_no_way_out() {
+    let mut b = bench();
+    in_git(&b);
+    let outside = b._dir.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, b.path("out")).unwrap();
+    std::fs::create_dir(b.path("secret")).unwrap();
+    std::fs::write(b.path("secret/x"), "").unwrap();
+    b.runtime.set_folder(&b.path("secret"), slave_core::runtime::desk::Access::None).unwrap();
+    let task = |text: &str| json!({"agent": "cheap", "task": text, "changes": true});
+    let tasks = json!([task("write out/f"), task("see f installed/x secret/x")]);
+
+    b.runtime.send(&b.lead, &format!("delegate {tasks}")).unwrap();
+    let told = b.told().await;
+
+    assert!(told.contains("allowed: false") && !outside.join("f").exists(), "{told}");
+    assert!(told.contains("\nf installed/x\n"), "{told}");
+    assert_eq!(told.matches("it changed no file").count(), 2, "{told}");
+    assert!(std::fs::exists(b.path("secret/x")).unwrap());
+}
+
 async fn helpers_that_look_work_at_the_same_time() {
     let mut b = bench();
     let started = Instant::now();
@@ -423,6 +559,9 @@ fn main() {
         a_discussion_can_be_stopped_and_the_chat_goes_on,
         looking_never_changes_files_and_changing_asks_and_takes_turns,
         helpers_that_look_work_at_the_same_time,
+        several_change_files_at_once_and_only_what_the_user_takes_comes_in,
+        a_change_that_clashes_writes_nothing_and_the_lead_is_told,
+        a_copy_has_no_closed_folder_and_no_way_out,
         stop_ends_the_helpers_and_those_still_waiting_never_start,
         a_lead_that_keeps_delegating_is_held_back_and_deleting_takes_the_helpers_along
     );

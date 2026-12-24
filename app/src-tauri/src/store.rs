@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -57,6 +58,8 @@ pub struct PlanUse {
 pub struct Overview {
     pub spending: Vec<Day>,
     pub plans: Vec<PlanUse>,
+    /// Why a plan could not be asked, by its name.
+    pub problems: HashMap<&'static str, String>,
     pub today: String,
     /// Bytes of memory the local model takes now; none if it is not there.
     pub local: Option<u64>,
@@ -432,6 +435,12 @@ impl Store {
         Ok(current.map(|l| l.used_percent).fold(0.0, f64::max))
     }
 
+    /// Seconds since 1970, of a time as written in ISO 8601.
+    pub fn unix(&self, time: &str) -> Result<i64> {
+        let ask = "SELECT CAST(strftime('%s', ?1) AS INTEGER)";
+        self.0.query_row(ask, [time], |row| row.get(0)).map_err(text)
+    }
+
     /// How much of a plan is used, as last heard from one of its agents.
     pub fn set_plan(&self, kind: AgentKind, limits: &[Limit], now: i64) -> Result<()> {
         self.set_setting(&format!("plan:{kind:?}"), &(now, limits))
@@ -466,7 +475,13 @@ impl Store {
                 plans.push(PlanUse { name, at, limits });
             }
         }
-        Ok(Overview { spending, plans, today: self.now()?.day, local: None })
+        Ok(Overview {
+            spending,
+            plans,
+            problems: HashMap::new(),
+            today: self.now()?.day,
+            local: None,
+        })
     }
 
     /// Where these words were said, latest first; what a helper said is found in the chat it helps.
@@ -603,6 +618,11 @@ impl Store {
             .optional()
             .map(Option::unwrap_or_default)
             .map_err(text)
+    }
+
+    /// Its agents begin anew there, and are told what was said so far.
+    pub fn forget_places(&self, chat: &str) -> Result<()> {
+        self.0.execute("DELETE FROM places WHERE chat = ?1", [chat]).map(drop).map_err(text)
     }
 
     pub fn set_session(&self, chat: &str, agent: &str, session: &str) -> Result<()> {

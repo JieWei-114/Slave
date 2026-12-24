@@ -13,12 +13,13 @@ interface Props {
   onBack: () => void;
   onDecide: (chat: string, approval: string, allow: boolean) => void;
   onMember: (chat: string) => void;
+  onSettle: (item: string, take: boolean) => Promise<void>;
   onSend: (text: string, discuss: boolean) => Promise<boolean>;
   onStop: () => void;
 }
 
 export function ChatPage(props: Props) {
-  const { view, agents, commands, banner, onBack, onDecide, onMember, onSend, onStop } = props;
+  const { view, agents, commands, banner, onBack, onDecide, onMember, onSettle, onSend, onStop } = props;
   const { chat, items, running, access, status, members } = view;
   const agent = agents.find((a) => a.id === chat.agent);
   const closed = access === 'none' || (access === 'local' && agent !== undefined && !agent.offline);
@@ -75,6 +76,7 @@ export function ChatPage(props: Props) {
               answer={item.text}
               thread={members[item.member.chat]}
               onOpen={onMember}
+              onSettle={(take) => onSettle(item.id, take)}
               onDecide={onDecide}
             />
           ) : item.tool ? (

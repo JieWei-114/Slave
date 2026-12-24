@@ -1,9 +1,11 @@
 //! Runs the agents: one process per chat that is in use, started when the user writes and ended
 //! after a while of silence (the agent keeps the conversation, so it resumes where it was).
 
+mod copy;
 pub mod desk;
 pub mod exam;
 pub mod phone;
+mod plan;
 mod talk;
 pub mod team;
 pub mod voice;
@@ -27,7 +29,7 @@ use crate::config::{Agent, AgentKind, Config};
 use crate::local::Options;
 use crate::model::{self, Server, Servers};
 use crate::store::{Chat, Store};
-use crate::types::{Action, Item, ItemKind, Spent, Step, Tool, ToolStatus, Usage};
+use crate::types::{Action, Change, Item, ItemKind, Spent, Step, Tool, ToolStatus, Usage};
 use crate::{handover, lock as offline_lock};
 
 /// What the interface is told, as it happens.
@@ -70,6 +72,8 @@ pub enum Event {
     Voice,
     /// There is more in the activity.
     Logged,
+    /// The plans were asked how much of them is used.
+    Plans,
 }
 
 type Sink = Box<dyn Fn(Notice) + Send + Sync>;
@@ -130,6 +134,10 @@ pub struct Runtime {
     places: Arc<Semaphore>,
     /// By folder: held by the one helper that may change files there.
     changing: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Where a helper works, if not in the folder itself but in a copy.
+    copies: Mutex<HashMap<String, PathBuf>>,
+    /// By item: told what the user did with a change.
+    reviews: Mutex<HashMap<String, oneshot::Sender<Change>>>,
     /// Told when a helper's turn is over; dropped when its chat is deleted.
     ends: Mutex<HashMap<String, oneshot::Sender<()>>>,
     exam: Mutex<Option<Arc<exam::Exam>>>,
@@ -137,6 +145,7 @@ pub struct Runtime {
     planning: Mutex<()>,
     phone: phone::Phone,
     voice: voice::Voice,
+    plan: plan::Plans,
     models: Servers,
     /// The local model's port, the same for as long as Slave runs: a lock names it.
     model_port: u16,
@@ -169,6 +178,8 @@ impl Runtime {
             team: team::Team::default(),
             talks: Mutex::default(),
             changing: Mutex::default(),
+            copies: Mutex::default(),
+            reviews: Mutex::default(),
             ends: Mutex::default(),
             models: Servers::default(),
             model_port: free_port()?,
@@ -178,11 +189,15 @@ impl Runtime {
             planning: Mutex::default(),
             phone: phone::Phone::default(),
             voice: voice::Voice::default(),
+            plan: plan::Plans::default(),
             sink,
         });
         // left by a Slave that was closed in the middle of a turn, or of an exam
         lock(&runtime.store).close_unfinished()?;
         runtime.clear_exams(true);
+        let copies = [false, true].map(|offline| runtime.copies_in(offline));
+        // may be many files
+        std::thread::spawn(move || copies.iter().for_each(|c| copy::clear(c)));
         Ok(runtime)
     }
 
@@ -294,6 +309,7 @@ impl Runtime {
     }
 
     pub fn delete(&self, id: &str) -> Result<(), String> {
+        self.forget_changes(id);
         let mut all = lock(&self.store).members(id)?;
         all.push(id.into());
         for id in &all {
@@ -391,7 +407,9 @@ impl Runtime {
             self.show(id, Item::text(uuid::Uuid::new_v4().to_string(), ItemKind::User, text));
         }
 
-        let exam = self.is_exam(&chat.project);
+        let copy = lock(&self.copies).get(id).cloned();
+        let exam = copy.is_some() || self.is_exam(&chat.project);
+        let project = copy.unwrap_or(project);
         let closed = self.closed_to(agent.kind)?;
         let entry = live.entry(id.into()).or_insert_with(|| {
             let (orders, inbox) = mpsc::unbounded_channel();
@@ -531,6 +549,15 @@ fn find(program: &str, path: &OsString) -> Option<PathBuf> {
     std::env::split_paths(path).map(|dir| dir.join(program)).find(|file| file.is_file())
 }
 
+/// Slave itself may have been started from inside an agent.
+fn unnested(command: &mut Command) {
+    for (name, _) in std::env::vars_os() {
+        if name.to_str().is_some_and(|n| n == "CLAUDECODE" || n.starts_with("CLAUDE_CODE_")) {
+            command.env_remove(name);
+        }
+    }
+}
+
 /// Ends the agent and everything it started: each agent leads a process group of its own.
 fn end(pid: Option<i32>) {
     if let Some(pid) = pid {
@@ -656,12 +683,7 @@ impl Worker {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .process_group(0);
-        // Slave itself may have been started from inside an agent
-        for (name, _) in std::env::vars_os() {
-            if name.to_str().is_some_and(|n| n == "CLAUDECODE" || n.starts_with("CLAUDE_CODE_")) {
-                command.env_remove(name);
-            }
-        }
+        unnested(&mut command);
         let mut child =
             command.spawn().map_err(|e| format!("{} did not start: {e}", self.agent.program))?;
         let stdin = child.stdin.take().ok_or("no input to the agent")?;
@@ -855,10 +877,21 @@ impl Worker {
     /// ask, so one that does would leave it.
     fn stays(&self, tool: &Tool) -> bool {
         match tool.action {
-            Action::Edit => scope(tool).is_some(),
+            Action::Edit => scope(tool).is_some() && self.lands_inside(&tool.target),
             Action::Run => self.agent.kind != AgentKind::ClaudeCli,
             Action::Read | Action::Other => false,
         }
+    }
+
+    /// Not through a link that leads out of the project.
+    fn lands_inside(&self, target: &str) -> bool {
+        let Ok(project) = self.project.canonicalize() else { return false };
+        target.split(", ").all(|file| {
+            let path = self.project.join(file);
+            // one that does not exist yet lands where its folder is; a broken link leads anywhere
+            let there = path.ancestors().find(|p| p.symlink_metadata().is_ok());
+            there.and_then(|p| p.canonicalize().ok()).is_some_and(|p| p.starts_with(&project))
+        })
     }
 
     fn allowed_before(&self, item: &Item) -> Option<String> {

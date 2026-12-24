@@ -31,6 +31,7 @@ function step<T extends Thread>(thread: T, notice: Notice): T {
     case 'phone':
     case 'voice':
     case 'logged':
+    case 'plans':
       return thread;
     case 'item': {
       const at = thread.items.findIndex((item) => item.id === notice.item.id);
@@ -77,7 +78,8 @@ export const add = (a: Spent, b: Spent): Spent => ({
   written: a.written + b.written,
 });
 
-const asks = (thread: Thread) => thread.items.some((i) => i.tool?.status === 'waiting');
+const asks = (thread: Thread) => 
+  thread.items.some((i) => i.tool?.status === 'waiting' || i.member?.change?.review === 'waiting');
 
 /** Something waits for the user's yes, from the agent or one of its helpers. */
 export const waits = (view: View) => asks(view) || Object.values(view.members).some(asks);
@@ -106,6 +108,22 @@ export function diffLines(diff: string): { kind: LineKind; text: string }[] {
     return { kind, text };
   });
   return kinds.filter((line) => line.text !== '\\ No newline at end of file');
+}
+
+/** One diff of git for each file, without git's own lines before it. */
+export function perFile(diff: string): { file: string; diff: string }[] {
+  return diff.split(/^(?=diff --git )/m).filter(Boolean).map((part) => {
+    const [head = '', ...lines] = part.split('\n');
+    const from = lines.findIndex((line) => line.startsWith('@@'));
+    const about = from < 0 ? lines : lines.slice(0, from);
+    // the name after the change, or before it when the file is gone
+    const name = /^\+\+\+ "?b\/(.*?)"?\t?$/m.exec(about.join('\n')) ?? /^--- "?a\/(.*?)"?\t?$/m.exec(about.join('\n'));
+    const file = name?.[1] ?? / "?b\/(.*?)"?$/.exec(head)?.[1] ?? head;
+    // nothing to show line by line: a new empty file, a picture, a mode
+    const left = from < 0 ? about.filter((line) => line && !line.startsWith('index ')) : lines.slice(from);
+    const gone = about.some((line) => line.startsWith('deleted file'));
+    return { file: gone ? `${file} (deleted)` : file, diff: left.join('\n') };
+  });
 }
 
 export const statusText: Record<ToolStatus, string> = {

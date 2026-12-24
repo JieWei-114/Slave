@@ -45,6 +45,32 @@ pub struct Member {
     pub status: ToolStatus,
     #[serde(default)]
     pub spent: Spent,
+    /// What it changed in a copy of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<Change>,
+}
+
+/// Work done in a copy of the folder. It is not in the folder unless the user took it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Change {
+    pub id: String,
+    pub files: Vec<String>,
+    pub diff: String,
+    /// Git's names for the folder before and after.
+    pub base: String,
+    pub result: String,
+    pub review: Review,
+    /// Why it could not be taken: files that were changed in the same places since.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clash: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Review {
+    Waiting,
+    Taken,
+    Left,
 }
 
 fn first() -> usize {

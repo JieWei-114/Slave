@@ -153,7 +153,7 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .found b, .found span { display: block; overflow-wrap: anywhere; }
 .found b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .found span, .chats > p { font-size: var(--fs-sm); color: var(--text-dim); }
-.pages { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--s-1); padding: var(--s-2); border-top: 1px solid var(--border-soft); }
+.pages { display: grid; grid-template-columns: repeat(4, auto); gap: var(--s-1); padding: var(--s-2); border-top: 1px solid var(--border-soft); }
 .pages button { padding: 0; background: none; border: 0; }
 .pages button:hover { background: var(--bg-elev); }
 .pages button.on { background: var(--accent-dim); }
@@ -227,6 +227,12 @@ input[type='checkbox'], input[type='radio'] { flex: none; width: 16px; height: 1
 .setting > :is(input, select) { flex: none; width: 180px; }
 
 .card > :last-child { margin-bottom: 0; }
+.guide .setting > :is(button, .keys) { flex: none; }
+.guide ol { margin: 0; padding: 0 0 0 var(--s-5); }
+.guide li { padding: 2px 0; }
+.guide ol + .setting { margin-top: var(--s-2); border-top: 1px solid var(--border-soft); }
+.keys { display: flex; gap: var(--s-1); }
+kbd { min-width: 26px; padding: 2px var(--s-2); border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--bg-inset); font: var(--fs-sm)/18px var(--sans); text-align: center; }
 
 .savebar { position: sticky; bottom: 0; display: flex; align-items: center; gap: var(--s-2); padding: var(--s-2) var(--s-3); background: var(--panel); border: 1px solid var(--border-soft); border-radius: var(--r-md); box-shadow: var(--shadow-2); }
 .savebar span { margin-right: auto; color: var(--text-dim); }
@@ -354,6 +360,10 @@ b.del { color: var(--bad); }
 .diff .add { background: var(--ok-bg); }
 .diff .del { background: var(--bad-bg); }
 .diff .hunk, .diff .file { color: var(--text-dim); }
+.change > p { margin: 0; color: var(--text-dim); }
+.change > p b { color: var(--text); font-weight: 600; margin-right: var(--s-2); }
+.change > p.wrong { color: var(--bad); }
+.settle { display: flex; flex-wrap: wrap; gap: var(--s-2); }
 .ask { display: flex; flex-wrap: wrap; gap: var(--s-2); padding: var(--s-3); border-top: 1px solid var(--border-soft); }
 
 .commands {

@@ -37,7 +37,9 @@ export const stopped = new Set<string>();
 
 /** Says that an agent is done, or waits, if the user wants that. */
 export async function announce(notice: Notice, current?: string) {
-  const approval = notice.type === 'item' && notice.item.tool?.status === 'waiting' && notice.item.tool.approval;
+  const item = notice.type === 'item' ? notice.item : undefined;
+  const approval =
+    item?.tool?.status === 'waiting' ? item.tool.approval : item?.member?.change?.review === 'waiting' && item.id;
   if (approval ? told.has(approval) : notice.type !== 'running' || notice.running) return;
   if (approval) told.add(approval);
   if (!approval && stopped.delete(notice.chat)) return;

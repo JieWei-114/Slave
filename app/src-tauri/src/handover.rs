@@ -1,7 +1,7 @@
 //! What an agent is told of the part of a conversation it was not in. Put together from what Slave
 //! kept, so changing agents costs no extra call.
 
-use crate::types::{Action, Item, ItemKind, Tool, ToolStatus};
+use crate::types::{Action, Item, ItemKind, Review, Tool, ToolStatus};
 
 /// About 10k tokens.
 const MAX: usize = 40_000;
@@ -58,7 +58,13 @@ fn entry(item: &Item) -> Option<String> {
         ItemKind::Note => Some(format!("({text})")),
         ItemKind::Member => item.member.as_ref().map(|m| {
             let task = keep_start(&m.task, MAX_ENTRY);
-            format!("[Helper {}{} was asked: {task}]\nIts answer: {text}", m.agent, note(&m.note))
+            let change = m.change.as_ref().map_or("", |c| match c.review {
+                Review::Taken => "\n[The user took its changes: they are in the files]",
+                Review::Left => "\n[The user left its changes out: they are not in the files]",
+                Review::Waiting => "\n[Its changes are not in the files: the user has not decided]",
+            });
+            let who = format!("{}{}", m.agent, note(&m.note));
+            format!("[Helper {who} was asked: {task}]\nIts answer: {text}{change}")
         }),
         ItemKind::Tool => item.tool.as_ref().and_then(tool_entry),
         ItemKind::Error => None,

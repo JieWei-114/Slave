@@ -45,7 +45,7 @@ impl Runtime {
 
     pub fn overview(&self, days: u32) -> Result<Overview, String> {
         let overview = lock(&self.store).overview(days)?;
-        Ok(Overview { local: self.models.loaded(), ..overview })
+        Ok(Overview { local: self.models.loaded(), problems: self.plan_problems(), ..overview })
     }
 
     pub fn search(&self, words: &str) -> Result<Vec<Found>, String> {
@@ -194,6 +194,7 @@ impl Runtime {
             Action::Run => "ran",
             _ => return Ok(()),
         };
+        let place = if lock(&self.copies).contains_key(chat) { "in its own copy, " } else { "" };
         let result = match tool.status {
             ToolStatus::Done => "done",
             ToolStatus::Failed => "failed",
@@ -212,7 +213,7 @@ impl Runtime {
             who,
             top,
             &chat.project,
-            &format!("{what} {}", tool.target),
+            &format!("{place}{what} {}", tool.target),
             result,
             super::now(),
         )?;

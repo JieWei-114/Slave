@@ -36,6 +36,7 @@ export const api = {
   create: (project: string, agent: string) => call<Chat>('create', { project, agent }),
   send: (id: string, text: string) => call<null>('send', { id, text }),
   discuss: (id: string, text: string) => call<null>('discuss', { id, text }),
+  settle: (id: string, item: string, take: boolean) => call<null>('settle', { id, item, take }),
   decide: (id: string, approval: string, allow: boolean) => call<null>('decide', { id, approval, allow }),
   stop: (id: string) => call<null>('stop', { id }),
 };

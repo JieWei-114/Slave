@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { apply, diffLines, turnOf, type View, waits, expand, grouped, score, summary, tightest, until, usedNow } from './state';
+import { apply, diffLines, perFile, turnOf, type View, waits, expand, grouped, score, summary, tightest, until, usedNow } from './state';
 import type { Chat, Item } from './types';
 
 const view = (items: Item[] = []): View => ({ chat: { id: 'c' } as Chat, items, running: true, access: 'all', members: {} });
@@ -73,4 +73,18 @@ test('quiet steps become one line; edits, failures and questions stay in sight',
   expect(rows).toEqual([items.slice(0, 3), ...items.slice(3)]);
   expect(summary(rows[0] as Item[])).toBe('Looked 2 times, ran 1 command');
   expect(grouped([])).toEqual([]);
+});
+
+test("git's diff is split by file, also when there is nothing to show line by line", () => {
+  const diff = [
+    'diff --git a/a b.ts b/a b.ts', 'index 1..2 100644', '--- a/a b.ts\t', '+++ b/a b.ts\t', '@@ -1 +1 @@', '-x', '+diff --git not a header',
+    'diff --git a/gone b/gone', 'deleted file mode 100644', 'index 1..0', '--- a/gone', '+++ /dev/null', '@@ -1 +0,0 @@', '-x',
+    'diff --git a/p.png b/p.png', 'index 1..2 100644', 'Binary files a/p.png and b/p.png differ', '',
+  ].join('\n');
+
+  const files = perFile(diff);
+
+  expect(files.map((f) => f.file)).toEqual(['a b.ts', 'gone (deleted)', 'p.png']);
+  expect(files[0]!.diff.trim()).toBe('@@ -1 +1 @@\n-x\n+diff --git not a header');
+  expect(files[2]!.diff).toBe('Binary files a/p.png and b/p.png differ');
 });

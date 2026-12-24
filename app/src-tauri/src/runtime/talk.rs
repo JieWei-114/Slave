@@ -93,6 +93,7 @@ impl Runtime {
                 changes: false,
                 follow_up: None,
                 note: "answers on its own".into(),
+                copy: None,
             })
             .collect();
         let mut answers = self.together(talk, &chat, first).await;
@@ -113,6 +114,7 @@ impl Runtime {
                         changes: false,
                         follow_up: Some(own.number),
                         note: "replies to the others".into(),
+                        copy: None,
                     }
                 })
                 .collect();

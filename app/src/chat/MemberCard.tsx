@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Answer } from './Answer';
+import { ChangeCard } from './ChangeCard';
 import { SpentLine } from './SpentLine';
 import { type Thread, statusText, turnOf } from '../core/state';
 import { ToolCard } from './ToolCard';
@@ -13,17 +14,20 @@ interface Props {
   onOpen: (chat: string) => void;
   /** Each yes is for this one time only. */
   once?: boolean;
+  /** The user takes what it changed, or leaves it. */
+  onSettle: (take: boolean) => Promise<void>;
   onDecide: (chat: string, approval: string, allow: boolean, remember: boolean) => void;
 }
 
 /** A helper at work: closed, it shows its task and whatever waits for the user. */
-export function MemberCard({ member, answer, thread, once, onOpen, onDecide }: Props) {
+export function MemberCard({ member, answer, thread, once, onOpen, onSettle, onDecide }: Props) {
   const [open, setOpen] = useState(false);
   const known = turnOf(thread, member.turn);
   const steps = (known ?? []).filter((i) => i.tool || i.kind === 'error');
   const shown = open ? steps : steps.filter((i) => i.tool?.status === 'waiting');
   const working = member.status === 'running';
-  const waiting = steps.some((i) => i.tool?.status === 'waiting');
+  const { change } = member;
+  const waiting = change?.review === 'waiting' || steps.some((i) => i.tool?.status === 'waiting');
   const doing = thread?.running && known?.length ? (thread.status ?? (steps.length ? `${steps.length} steps` : 'Working…')) : 'Waiting for its turn';
 
   return (
@@ -41,7 +45,8 @@ export function MemberCard({ member, answer, thread, once, onOpen, onDecide }: P
           {member.note && <small> {member.note}</small>}
         </span>
         <span className="task">{open ? member.task : member.task.split('\n')[0]}</span>
-        {member.changes && <span className="count">may edit</span>}
+        {member.changes && !change && <span className="count">may edit</span>}
+        {change && <span className="count">{change.review === 'taken' ? 'brought in' : change.review === 'left' ? 'left out' : 'own copy'}</span>}
         {!working && <SpentLine spent={member.spent} />}
         <span className="status">
           {waiting ? statusText.waiting : working ? doing : statusText[member.status]}
@@ -70,6 +75,7 @@ export function MemberCard({ member, answer, thread, once, onOpen, onDecide }: P
           <Answer text={answer} />
         </div>
       )}
+      {change && (open || change.review === 'waiting') && <ChangeCard change={change} onSettle={onSettle} />}
     </div>
   );
 }

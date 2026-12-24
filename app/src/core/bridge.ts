@@ -57,6 +57,7 @@ export const api = {
   hear: (sound?: string) => call<string>('hear', { sound }),
   discuss: (id: string, text: string) => call<null>('discuss', { id, text }),
   send: (id: string, text: string) => call<null>('send', { id, text }),
+  settle: (id: string, item: string, take: boolean) => call<null>('settle', { id, item, take }),
   decide: (id: string, approval: string, allow: boolean, remember: boolean) =>
     call<null>('decide', { id, approval, allow, remember }),
   stop: (id: string) => call<null>('stop', { id }),

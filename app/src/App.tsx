@@ -6,6 +6,7 @@ import { AgentsPage } from './pages/AgentsPage';
 import { ChatView } from './chat/ChatView';
 import { ExercisesPage } from './pages/ExercisesPage';
 import { FoldersPage } from './pages/FoldersPage';
+import { GuidePage } from './pages/GuidePage';
 import { PhonePage } from './pages/PhonePage';
 import { RulesPage } from './pages/RulesPage';
 import { SchedulePage } from './pages/SchedulePage';
@@ -33,16 +34,24 @@ export function App() {
   const [given, setGiven] = useState('');
   const [hidden, setHidden] = useState(() => localStorage.getItem('sidebar') === 'hidden');
   const wanted = useRef('');
+  const creating = useRef(() => {});
 
   useEffect(() => localStorage.setItem('sidebar', hidden ? 'hidden' : 'shown'), [hidden]);
   useEffect(() => {
-    const toggle = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'b') return;
-      e.preventDefault();
-      setHidden((h) => !h);
+    const keys: Record<string, () => void> = {
+      b: () => setHidden((h) => !h),
+      n: () => creating.current(),
+      ',': () => setPage('settings'),
+      '/': () => setPage('guide'),
     };
-    document.addEventListener('keydown', toggle);
-    return () => document.removeEventListener('keydown', toggle);
+    const press = (e: KeyboardEvent) => {
+      const act = keys[e.key.toLowerCase()];
+      if (!act || !(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey) return;
+      e.preventDefault();
+      act();
+    };
+    document.addEventListener('keydown', press);
+    return () => document.removeEventListener('keydown', press);
   }, []);
 
   const run = useCallback(async (work: () => Promise<unknown>) => {
@@ -71,7 +80,7 @@ export function App() {
     void run(async () => {
       const off = await onNotice((notice) => {
         announce(notice, wanted.current).catch((e) => setError(String(e)));
-        if (notice.type === 'exam' || notice.type === 'planned' || notice.type === 'phone' || notice.type === 'voice' || notice.type === 'logged') {
+        if (notice.type === 'exam' || notice.type === 'planned' || notice.type === 'phone' || notice.type === 'voice' || notice.type === 'plans' || notice.type === 'logged') {
           setBeat((n) => n + 1);
           if (notice.type === 'planned') void run(async () => setChats(await api.chats()));
           return;
@@ -131,6 +140,9 @@ export function App() {
       setChats(await api.chats());
       await open(chat.id);
     });
+
+  const createHere = (project?: string) => create(project ?? view?.chat.project ?? chats[0]?.project);
+  creating.current = () => void createHere();
 
   const asking = useRef((_: { text: string; error: string | null }) => {});
   asking.current = async ({ text, error }) => {
@@ -194,13 +206,14 @@ export function App() {
         agents={agents}
         chats={chats.filter((c) => !c.parent)}
         busy={busy}
+        beat={beat}
         current={view?.chat.id}
         page={page}
         onPage={setPage}
         onError={setError}
         onOpen={show}
         onHide={() => setHidden(true)}
-        onCreate={(project) => create(project ?? view?.chat.project ?? chats[0]?.project)}
+        onCreate={createHere}
         onFolder={() => create()}
         onRemove={remove}
       />
@@ -232,10 +245,12 @@ export function App() {
           <ActivityPage run={run} beat={beat} onOpen={show} />
         ) : page === 'phone' ? (
           <PhonePage run={run} beat={beat} />
+        ) : page === 'guide' ? (
+          <GuidePage run={run} onPage={setPage} />
         ) : page === 'voice' ? (
           <VoicePage run={run} beat={beat} />
         ) : page === 'usage' ? (
-          <UsagePage agents={agents} run={run} />
+          <UsagePage agents={agents} run={run} beat={beat} />
         ) : page === 'settings' ? (
           <SettingsPage
             commands={commands}
@@ -255,6 +270,7 @@ export function App() {
             onAgent={(agent) => change(view.chat.id, agent)}
             onTeam={(team) => setTeam(view.chat.id, team)}
             onMember={showMember}
+            onSettle={(item, take) => run(() => api.settle(view.chat.id, item, take))}
             onSend={send}
             onError={setError}
             given={given}

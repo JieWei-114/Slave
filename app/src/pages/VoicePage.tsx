@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { hush, read } from '../voice/aloud';
 import { api, desktop } from '../core/bridge';
+import { ANYWHERE, KEYS } from '../core/keys';
 import { Field, SaveBar, Setting, Text } from '../ui/Fields';
 import type { Config, VoiceState } from '../core/types';
 import { type Run, useDraft } from '../ui/useDraft';
@@ -8,19 +9,6 @@ import { type Run, useDraft } from '../ui/useDraft';
 type Voice = Config['voice'];
 type Reader = Awaited<ReturnType<typeof api.readers>>[number];
 
-const KEYS = {
-  'Alt+Space': '⌥ Space',
-  'Alt+Shift+Space': '⌥ ⇧ Space',
-  'Control+Shift+Space': '⌃ ⇧ Space',
-  'Control+Alt+KeyS': '⌃ ⌥ S',
-  'Control+Alt+KeyR': '⌃ ⌥ R',
-  'Control+Alt+KeyA': '⌃ ⌥ A',
-};
-const ANYWHERE: { id: 'keys_speak' | 'keys_read' | 'keys_ask'; name: string; about: string }[] = [
-  { id: 'keys_speak', name: 'Speak', about: 'Press, speak, press again: the words are typed where the cursor is, and not sent' },
-  { id: 'keys_read', name: 'Read what is selected', about: 'Press again, or Esc, to stop' },
-  { id: 'keys_ask', name: 'Ask about what is selected', about: 'Opens a new chat with the text in the message box. You add your question and send it' },
-];
 const PACES = { 160: 'Slow', 200: 'Normal', 260: 'Fast', 330: 'Very fast' };
 const LANGUAGES = new Intl.DisplayNames('en', { type: 'language' });
 const language = (code: string) => LANGUAGES.of(code.replace('_', '-')) ?? code;
