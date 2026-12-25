@@ -93,3 +93,7 @@ app/src-tauri/tests  tests with stand-in agents
 ```
 
 The first Slave, an Angular and FastAPI chat over Ollama, is in the history before the rewrite.
+
+## License
+
+[MIT](LICENSE)
