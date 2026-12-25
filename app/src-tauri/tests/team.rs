@@ -969,10 +969,32 @@ async fn several_change_files_at_once_and_only_what_the_user_takes_comes_in() {
     assert!(std::fs::exists(b.path("mine")).unwrap() && !std::fs::exists(b.path("new")).unwrap());
     assert!(repository == all_files(&b.project.join(".git")), "the repository was written to");
     let left = std::fs::read_dir(b._dir.path().join("data/copies")).unwrap().count();
-    assert_eq!(left, 0, "copies are left behind");
+    assert_eq!(left, 1, "only what it takes to undo the one that was taken");
     let again = json!([{"agent": "cheap", "task": "remember", "follow_up": 1}]);
     b.runtime.send(&b.lead, &format!("delegate {again}")).unwrap();
     assert!(b.told().await.contains("I am new"), "its conversation was held in the copy");
+}
+
+async fn a_taken_change_can_be_undone_but_never_over_what_was_written_since() {
+    let mut b = bench();
+    in_git(&b);
+    let write =
+        |file: &str| json!({"agent": "cheap", "task": format!("write {file}"), "changes": true});
+    let waiting = b.changes(json!([write("f"), write("new")]), 2).await;
+    for (_, id) in &waiting {
+        b.runtime.settle(&b.lead, id, true, "You").await.unwrap();
+    }
+    std::fs::write(b.path("mine"), "since").unwrap();
+    std::fs::write(b.path("new"), "mine now").unwrap();
+
+    b.runtime.undo(&b.lead, &waiting[0].1, "You").await.unwrap();
+    let refused = b.runtime.undo(&b.lead, &waiting[1].1, "You").await.unwrap_err();
+
+    assert_eq!(std::fs::read_to_string(b.path("f")).unwrap(), "1\n", "as it was, not committed");
+    assert_eq!(std::fs::read_to_string(b.path("mine")).unwrap(), "since");
+    assert!(refused.contains("changed since in new"), "{refused}");
+    assert_eq!(std::fs::read_to_string(b.path("new")).unwrap(), "mine now");
+    assert!(b.runtime.undo(&b.lead, &waiting[0].1, "You").await.is_err(), "once is enough");
 }
 
 async fn a_change_nobody_decided_on_waits_also_after_a_stop_and_a_restart() {
@@ -1394,6 +1416,7 @@ fn main() {
         looking_never_changes_files_and_changing_asks_and_takes_turns,
         helpers_that_look_work_at_the_same_time,
         several_change_files_at_once_and_only_what_the_user_takes_comes_in,
+        a_taken_change_can_be_undone_but_never_over_what_was_written_since,
         a_change_nobody_decided_on_waits_also_after_a_stop_and_a_restart,
         a_change_that_clashes_writes_nothing_and_the_lead_is_told,
         a_copy_has_no_closed_folder_and_no_way_out,

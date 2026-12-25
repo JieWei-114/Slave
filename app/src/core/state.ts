@@ -41,6 +41,7 @@ function step<T extends Thread>(thread: T, notice: Notice): T {
     case 'watched':
     case 'studio':
     case 'news':
+    case 'waits':
       return thread;
     case 'item': {
       const at = thread.items.findIndex((item) => item.id === notice.item.id);

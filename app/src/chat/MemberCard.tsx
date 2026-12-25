@@ -18,11 +18,13 @@ interface Props {
   once?: boolean;
   /** The user takes what it changed, or leaves it. */
   onSettle: (take: boolean) => Promise<unknown>;
+  /** Takes it out of the folder again; only on the Mac. */
+  onUndo?: () => Promise<unknown>;
   onDecide: (chat: string, approval: string, allow: boolean, remember: boolean) => void;
 }
 
 /** A helper at work: closed, it shows its task and whatever waits for the user. */
-export function MemberCard({ member, answer, thread, once, onOpen, onVisit, onSettle, onDecide }: Props) {
+export function MemberCard({ member, answer, thread, once, onOpen, onVisit, onSettle, onUndo, onDecide }: Props) {
   const [open, setOpen] = useState(false);
   const known = turnOf(thread, member.turn);
   const steps = (known ?? []).filter((i) => i.tool || i.kind === 'error');
@@ -48,7 +50,7 @@ export function MemberCard({ member, answer, thread, once, onOpen, onVisit, onSe
         </span>
         <span className="task">{open ? member.task : member.task.split('\n')[0]}</span>
         {member.changes && !change && <span className="count">may edit</span>}
-        {change && <span className="count">{change.review === 'taken' ? 'brought in' : change.review === 'left' ? 'left out' : 'own copy'}</span>}
+        {change && <span className="count">{change.review === 'taken' ? 'brought in' : change.undone ? 'taken out again' : change.review === 'left' ? 'left out' : 'own copy'}</span>}
         {!working && <SpentLine spent={member.spent} />}
         <span className="status">
           {waiting ? statusText.waiting : working ? doing : statusText[member.status]}
@@ -88,7 +90,7 @@ export function MemberCard({ member, answer, thread, once, onOpen, onVisit, onSe
           <button onClick={() => onVisit(member.chat)}>Go to that chat</button>
         </footer>
       )}
-      {change && (open || change.review === 'waiting') && <ChangeCard change={change} onSettle={onSettle} />}
+      {change && (open || change.review === 'waiting') && <ChangeCard change={change} onSettle={onSettle} onUndo={onUndo} />}
     </div>
   );
 }

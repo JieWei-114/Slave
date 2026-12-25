@@ -116,6 +116,7 @@ export const api = {
   fileKeep: (id: string, item: string, file: number) => call<null>('file_keep', { id, item, file }),
   picture: (id: string, name: string) => call<string>('picture', { id, name }),
   settle: (id: string, item: string, take: boolean) => call<null>('settle', { id, item, take }),
+  undo: (id: string, item: string) => call<null>('undo', { id, item }),
   decide: (id: string, approval: string, allow: boolean, remember: boolean) =>
     call<null>('decide', { id, approval, allow, remember }),
   stop: (id: string) => call<null>('stop', { id }),

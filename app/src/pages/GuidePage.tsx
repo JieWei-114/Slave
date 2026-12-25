@@ -99,6 +99,8 @@ export function GuidePage({ run, onPage }: { run: Run; onPage: (page: Page) => v
           <li>Under the message box, pick who may help. Then ask for parts to be done at the same time.</li>
           <li>In a folder with git, each one that changes files works alone in its own copy, without network.</li>
           <li>When one is done you see what it changed. Bring in puts it into your folder; Leave out drops it.</li>
+          <li>Undo takes it out again, for 14 days. It never writes over what was changed since.</li>
+          <li>When a chat waits for you and Slave is not in front, your Mac tells you.</li>
         </ol>
       </section>
 

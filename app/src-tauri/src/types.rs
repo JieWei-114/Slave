@@ -86,6 +86,30 @@ pub struct Change {
     /// Why it could not be taken: files that were changed in the same places since.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub clash: Vec<String>,
+    /// While it can be taken out of the folder again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo: Option<Trees>,
+    /// It was in the folder, and the user took it out again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub undone: bool,
+}
+
+impl Change {
+    /// The change itself, or the way back from it.
+    pub fn turned(&self, back: bool) -> Self {
+        let mut change = self.clone();
+        if let Some(Trees { before, after }) = self.undo.clone().filter(|_| back) {
+            (change.base, change.result) = (after, before);
+        }
+        change
+    }
+}
+
+/// Git's names for the folder right before a change came in, and right after.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Trees {
+    pub before: String,
+    pub after: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

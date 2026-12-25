@@ -20,7 +20,7 @@ use sha2::Sha256;
 use tokio::time::Instant;
 
 use super::{Event, Notice, Runtime, lock, now};
-use crate::types::Review;
+use crate::types::{Item, Member, Review};
 
 /// Who carries messages to phones and browsers. Nothing is sent to any other address.
 const CARRIERS: [&str; 4] =
@@ -56,9 +56,21 @@ pub(super) struct Push {
     http: std::sync::OnceLock<reqwest::Client>,
     /// Questions the phone was told of.
     told: Mutex<HashSet<String>>,
+    /// Questions the user was told of at the Mac.
+    shown: Mutex<HashSet<String>>,
     began: Mutex<HashMap<String, Instant>>,
     /// Chats whose work is over, and since when.
     ended: Mutex<Vec<(String, Instant)>>,
+}
+
+/// What an item asks the user, if it waits for them.
+fn question(item: &Item, agent: &str) -> Option<String> {
+    let changed = |m: &&Member| m.change.as_ref().is_some_and(|c| c.review == Review::Waiting);
+    if let Some(member) = item.member.as_ref().filter(changed) {
+        return Some(format!("{} changed files: bring them in?", member.agent));
+    }
+    let asks = item.tool.as_ref().is_some_and(|t| t.approval.is_some());
+    asks.then(|| format!("{agent} waits for your yes"))
 }
 
 impl Push {
@@ -221,6 +233,33 @@ impl Runtime {
         ))
     }
 
+    /// What to tell the user at the Mac when this item comes to wait for them, once.
+    pub(super) fn waits(&self, chat: &str, item: &Item) -> Option<News> {
+        let key = format!("{chat} {}", item.id);
+        // the question alone: whose it is takes a look at the store, and most items ask nothing
+        if question(item, "").is_none() {
+            lock(&self.push.shown).remove(&key);
+            return None;
+        }
+        if !lock(&self.push.shown).insert(key) {
+            return None;
+        }
+        let store = lock(&self.store);
+        let chat = store.chat(chat).ok()?;
+        let top = match &chat.parent {
+            Some(top) => store.chat(top).ok()?,
+            None => chat.clone(),
+        };
+        drop(store);
+        if self.is_exam(&chat.project) {
+            return None;
+        }
+        let config = self.config();
+        let agent = config.agent(&chat.agent).map_or(chat.agent.as_str(), |a| &a.name);
+        let title = if top.title.is_empty() { "Slave".into() } else { top.title };
+        Some(News { title, body: question(item, agent)?, chat: top.id })
+    }
+
     /// What the phone is to be told now, each thing once. Nothing while the user is at the Mac: a
     /// question waits until they are not, and so does an answer that came after they had left.
     pub fn news(&self, untouched: Duration) -> Result<Vec<News>, String> {
@@ -240,15 +279,7 @@ impl Runtime {
             if !told.insert(id(w)) {
                 continue;
             }
-            let change = w
-                .item
-                .member
-                .as_ref()
-                .filter(|m| m.change.as_ref().is_some_and(|c| c.review == Review::Waiting));
-            let body = match change {
-                Some(member) => format!("{} changed files: bring them in?", member.agent),
-                None => format!("{} waits for your yes", w.agent),
-            };
+            let Some(body) = question(&w.item, &w.agent) else { continue };
             news.push(News { title: w.title.clone(), body, chat: w.top.clone() });
         }
         let config = self.config();

@@ -101,6 +101,14 @@ impl Begun {
     }
 }
 
+/// What the user does with a change.
+#[derive(Clone, Copy, PartialEq)]
+enum Decision {
+    Take,
+    Leave,
+    Undo,
+}
+
 /// A helper has one task at a time; this one is over when this goes.
 struct Engaged(Arc<Mutex<HashSet<String>>>, String);
 
@@ -754,6 +762,21 @@ Do not do them again without asking"
         take: bool,
         who: &str,
     ) -> Result<(), String> {
+        self.settled(lead, item, if take { Decision::Take } else { Decision::Leave }, who).await
+    }
+
+    /// Takes a change out of the folder again. What was changed in other places since stays.
+    pub async fn undo(&self, lead: &str, item: &str, who: &str) -> Result<(), String> {
+        self.settled(lead, item, Decision::Undo, who).await
+    }
+
+    async fn settled(
+        &self,
+        lead: &str,
+        item: &str,
+        what: Decision,
+        who: &str,
+    ) -> Result<(), String> {
         let chat = lock(&self.store).chat(lead)?;
         let folder = lock(&self.changing).entry(chat.project.clone()).or_default().clone();
         let _alone =
@@ -763,28 +786,49 @@ Do not do them again without asking"
         let item = items.into_iter().find(|i| i.id == item);
         let mut item = item.ok_or("this is not in the chat")?;
         let change = item.member.as_mut().and_then(|m| m.change.as_mut());
-        let change = change.filter(|c| c.review == Review::Waiting);
+        let undo = what == Decision::Undo;
+        let change = change.filter(|c| match what {
+            Decision::Undo => c.review == Review::Taken && c.undo.is_some(),
+            Decision::Take | Decision::Leave => c.review == Review::Waiting,
+        });
         let change = change.ok_or("this was answered already")?;
         let offline = self.offline(&chat.project)?;
         let copies = [offline, !offline].map(|o| self.copies_in(o));
         // the folder may have been closed to online agents since
         let copies = copies.iter().find(|c| c.join(&change.id).exists()).unwrap_or(&copies[0]);
-        if take {
+        let mut trees = None;
+        if what != Decision::Leave {
             let project = self.config().project(&chat.project)?;
             let kind = if offline { AgentKind::Local } else { AgentKind::ClaudeCli };
             let (closed, copies, wanted) =
-                (self.closed_to(kind, offline)?, copies.clone(), change.clone());
+                (self.closed_to(kind, offline)?, copies.clone(), change.turned(undo));
+            if undo && !copies.join(&change.id).exists() {
+                return Err(format!("it can be undone for {} days; that is over", copy::UNDO_DAYS));
+            }
             let work = move || copy::take(&copies, &project, &closed, &wanted);
             let taken = tokio::task::spawn_blocking(work).await.map_err(|e| e.to_string())??;
-            if let Taken::Clash(files) = taken {
-                change.clash = files;
-                self.show(lead, item);
-                return Ok(());
+            match taken {
+                Taken::Clash(files) if undo => {
+                    return Err(format!(
+                        "Nothing was undone: the same lines were changed since in {}",
+                        files.join(", ")
+                    ));
+                }
+                Taken::Clash(files) => {
+                    change.clash = files;
+                    self.show(lead, item);
+                    return Ok(());
+                }
+                Taken::Yes(done) => trees = done,
             }
             change.clash.clear();
         }
-        change.review = if take { Review::Taken } else { Review::Left };
-        copy::forget(copies, &change.id);
+        change.review = if what == Decision::Take { Review::Taken } else { Review::Left };
+        change.undone = undo;
+        change.undo = trees.filter(|_| what == Decision::Take);
+        if change.undo.is_none() {
+            copy::forget(copies, &change.id);
+        }
         let settled = change.clone();
         let whose = item.member.as_ref().map(|m| m.agent.clone()).unwrap_or_default();
         let id = item.id.clone();
@@ -792,7 +836,11 @@ Do not do them again without asking"
         if let Some(wait) = lock(&self.reviews).remove(&id) {
             let _ = wait.send(settled.clone());
         }
-        let did = if take { "took" } else { "left out" };
+        let did = match what {
+            Decision::Take => "took",
+            Decision::Leave => "left out",
+            Decision::Undo => "took out again",
+        };
         let what = format!("{did} the changes of {whose}: {}", settled.files.join(", "));
         self.log(who, lead, &chat.project, &what, "")
     }

@@ -121,7 +121,7 @@ export function App() {
       const off = await onNotice((notice) => {
         announce(notice, wanted.current).catch((e) => setError(String(e)));
         // macOS shows it
-        if (notice.type === 'news') return;
+        if (notice.type === 'news' || notice.type === 'waits') return;
         // many a second while a model is trained; only its own pages care
         if (notice.type === 'studio') return setStudioBeat((n) => n + 1);
         if (['exam', 'planned', 'phone', 'voice', 'plans', 'logged', 'watched'].includes(notice.type)) {
@@ -386,6 +386,7 @@ export function App() {
             onSaved={(team) => takeTeam(view.chat.id, view.chat.agent, team)}
             onMember={showMember}
             onSettle={(item, take) => run(() => api.settle(view.chat.id, item, take))}
+            onUndo={(item) => run(() => api.undo(view.chat.id, item))}
             onSend={send}
             onError={setError}
             given={given}
