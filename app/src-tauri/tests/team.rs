@@ -1049,14 +1049,25 @@ async fn a_copy_has_no_closed_folder_and_no_way_out() {
 
 async fn helpers_that_look_work_at_the_same_time() {
     let mut b = bench();
-    let started = Instant::now();
     let task = json!({"agent": "cheap", "task": "sleep 3000"});
+    let lead = b.lead.clone();
 
-    let (items, _) = b.turn(json!([task, task, task])).await;
+    b.runtime.send(&lead, &format!("delegate {}", json!([task, task, task]))).unwrap();
 
+    // counted, not timed: a busy Mac is slow, but one after the other never makes three
+    let at_work = std::cell::Cell::new(0);
+    b.next(|n| {
+        match n.event {
+            Event::Running { running: true } if n.chat != lead => at_work.set(at_work.get() + 1),
+            Event::Running { running: false } if n.chat != lead => at_work.set(at_work.get() - 1),
+            _ => {}
+        }
+        (at_work.get() == 3).then_some(())
+    })
+    .await;
+    b.told().await;
+    let (_, items, _) = b.runtime.open(&lead).unwrap();
     assert_eq!(statuses(&items), [ToolStatus::Done; 3]);
-    // one after the other they take nine seconds; a busy Mac may need some more than three
-    assert!(started.elapsed() < Duration::from_millis(8500), "{:?}", started.elapsed());
 }
 
 async fn stop_ends_the_helpers_and_those_still_waiting_never_start() {
@@ -1260,22 +1271,26 @@ async fn a_tool_the_user_added_asks_before_it_changes_something_and_is_gone_when
 
     // it never answers; the stop closes its card all the same
     b.runtime.send(&b.lead, "extra hang").unwrap();
-    let card = async |b: &mut Bench, status: ToolStatus| {
-        b.next(|n| match &n.event {
-            Event::Item { item } => item
-                .tool
-                .as_ref()
-                .filter(|t| t.target.starts_with("Try: hang") && t.status == status)
-                .map(|t| t.output.clone().unwrap_or_default()),
-            _ => None,
-        })
-        .await
+    let card = |n: &Notice, status: ToolStatus| {
+        let Event::Item { item } = &n.event else { return None };
+        let tool = item.tool.as_ref()?;
+        (tool.target.starts_with("Try: hang") && tool.status == status)
+            .then(|| tool.output.clone().unwrap_or_default())
     };
-    card(&mut b, ToolStatus::Running).await;
+    b.next(|n| card(n, ToolStatus::Running)).await;
     b.runtime.stop(&b.lead);
-    let why = card(&mut b, ToolStatus::Failed).await;
+    // the card and the chat end in either order
+    let (why, over) = (std::cell::RefCell::new(None), std::cell::Cell::new(false));
+    b.next(|n| {
+        if let Some(text) = card(n, ToolStatus::Failed) {
+            why.replace(Some(text));
+        }
+        over.set(over.get() || matches!(n.event, Event::Running { running: false }));
+        (over.get() && why.borrow().is_some()).then_some(())
+    })
+    .await;
+    let why = why.take().unwrap();
     assert!(why.starts_with("Stopped"), "{why}");
-    b.next(|n| matches!(n.event, Event::Running { running: false }).then_some(())).await;
 
     let pid = std::fs::read_to_string(folder.join("hang")).unwrap();
     config.tools[0].on = false;
