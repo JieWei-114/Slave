@@ -177,6 +177,11 @@ struct Bench {
 }
 
 fn bench() -> Bench {
+    bench_with(Duration::from_millis(300))
+}
+
+/// `stop`: how long an agent has to stop by itself.
+fn bench_with(stop: Duration) -> Bench {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().canonicalize().unwrap().join("project");
     let data = dir.path().join("data");
@@ -191,7 +196,7 @@ fn bench() -> Bench {
     let config = json!({"blocked": [], "agents": [agent("lead"), agent("cheap"), agent("other"), agent("broken")]});
     std::fs::write(data.join("config.json"), config.to_string()).unwrap();
     let (sender, notices) = mpsc::unbounded_channel();
-    let timing = Timing { stop: Duration::from_millis(300), ..Timing::default() };
+    let timing = Timing { stop, ..Timing::default() };
     let runtime = Runtime::new(&data, timing, Box::new(move |n| drop(sender.send(n)))).unwrap();
     let lead = runtime.create(&project.display().to_string(), "lead").unwrap().id;
     runtime.set_team(&lead, &["cheap".into()]).unwrap();
@@ -970,6 +975,39 @@ async fn several_change_files_at_once_and_only_what_the_user_takes_comes_in() {
     assert!(b.told().await.contains("I am new"), "its conversation was held in the copy");
 }
 
+async fn a_change_nobody_decided_on_waits_also_after_a_stop_and_a_restart() {
+    let mut b = bench();
+    in_git(&b);
+    let write =
+        |file: &str| json!({"agent": "cheap", "task": format!("write {file}"), "changes": true});
+    let items = b.changes(json!([write("one"), write("two")]), 2).await;
+    let waiting = |runtime: &Runtime| {
+        let found = runtime.at_work().unwrap();
+        assert!(found.waiting.iter().all(|w| w.chat == b.lead && w.top == b.lead));
+        let mut ids: Vec<_> = found.waiting.into_iter().map(|w| w.item.id).collect();
+        ids.sort();
+        ids
+    };
+    let mut both: Vec<String> = items.iter().map(|(_, id)| id.clone()).collect();
+    both.sort();
+    assert_eq!(waiting(&b.runtime), both);
+
+    b.runtime.stop(&b.lead);
+    while b.runtime.open(&b.lead).unwrap().2 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(waiting(&b.runtime), both);
+    b.runtime.shutdown();
+    let data = b._dir.path().join("data");
+    let again = Runtime::new(&data, Timing::default(), Box::new(|_| ())).unwrap();
+    assert_eq!(waiting(&again), both);
+
+    again.settle(&b.lead, &both[0], false, "You").await.unwrap();
+    assert_eq!(waiting(&again), both[1..]);
+    again.delete(&b.lead).unwrap();
+    assert!(waiting(&again).is_empty());
+}
+
 async fn a_change_that_clashes_writes_nothing_and_the_lead_is_told() {
     let mut b = bench();
     in_git(&b);
@@ -1011,14 +1049,25 @@ async fn a_copy_has_no_closed_folder_and_no_way_out() {
 
 async fn helpers_that_look_work_at_the_same_time() {
     let mut b = bench();
-    let started = Instant::now();
     let task = json!({"agent": "cheap", "task": "sleep 3000"});
+    let lead = b.lead.clone();
 
-    let (items, _) = b.turn(json!([task, task, task])).await;
+    b.runtime.send(&lead, &format!("delegate {}", json!([task, task, task]))).unwrap();
 
+    // counted, not timed: a busy Mac is slow, but one after the other never makes three
+    let at_work = std::cell::Cell::new(0);
+    b.next(|n| {
+        match n.event {
+            Event::Running { running: true } if n.chat != lead => at_work.set(at_work.get() + 1),
+            Event::Running { running: false } if n.chat != lead => at_work.set(at_work.get() - 1),
+            _ => {}
+        }
+        (at_work.get() == 3).then_some(())
+    })
+    .await;
+    b.told().await;
+    let (_, items, _) = b.runtime.open(&lead).unwrap();
     assert_eq!(statuses(&items), [ToolStatus::Done; 3]);
-    // one after the other they take nine seconds; a busy Mac may need some more than three
-    assert!(started.elapsed() < Duration::from_millis(8500), "{:?}", started.elapsed());
 }
 
 async fn stop_ends_the_helpers_and_those_still_waiting_never_start() {
@@ -1222,22 +1271,26 @@ async fn a_tool_the_user_added_asks_before_it_changes_something_and_is_gone_when
 
     // it never answers; the stop closes its card all the same
     b.runtime.send(&b.lead, "extra hang").unwrap();
-    let card = async |b: &mut Bench, status: ToolStatus| {
-        b.next(|n| match &n.event {
-            Event::Item { item } => item
-                .tool
-                .as_ref()
-                .filter(|t| t.target.starts_with("Try: hang") && t.status == status)
-                .map(|t| t.output.clone().unwrap_or_default()),
-            _ => None,
-        })
-        .await
+    let card = |n: &Notice, status: ToolStatus| {
+        let Event::Item { item } = &n.event else { return None };
+        let tool = item.tool.as_ref()?;
+        (tool.target.starts_with("Try: hang") && tool.status == status)
+            .then(|| tool.output.clone().unwrap_or_default())
     };
-    card(&mut b, ToolStatus::Running).await;
+    b.next(|n| card(n, ToolStatus::Running)).await;
     b.runtime.stop(&b.lead);
-    let why = card(&mut b, ToolStatus::Failed).await;
+    // the card and the chat end in either order
+    let (why, over) = (std::cell::RefCell::new(None), std::cell::Cell::new(false));
+    b.next(|n| {
+        if let Some(text) = card(n, ToolStatus::Failed) {
+            why.replace(Some(text));
+        }
+        over.set(over.get() || matches!(n.event, Event::Running { running: false }));
+        (over.get() && why.borrow().is_some()).then_some(())
+    })
+    .await;
+    let why = why.take().unwrap();
     assert!(why.starts_with("Stopped"), "{why}");
-    b.next(|n| matches!(n.event, Event::Running { running: false }).then_some(())).await;
 
     let pid = std::fs::read_to_string(folder.join("hang")).unwrap();
     config.tools[0].on = false;
@@ -1256,6 +1309,46 @@ async fn a_tool_the_user_added_asks_before_it_changes_something_and_is_gone_when
     assert!(
         b.runtime.try_extra(&config.tools[0]).await.is_err_and(|e| e.contains("not installed"))
     );
+}
+
+async fn a_tool_whose_agent_is_gone_right_after_the_stop_was_stopped_too() {
+    let mut b = bench_with(Duration::ZERO);
+    let program = std::env::current_exe().unwrap();
+    let mut config = (*b.runtime.config()).clone();
+    config.tools = vec![slave_core::config::Extra {
+        id: "try".into(),
+        name: "Try".into(),
+        command: format!("'{}' extra", program.display()),
+        on: true,
+        ask: true,
+        ..Default::default()
+    }];
+    b.runtime.set_config(config).unwrap();
+    for _ in 0..3 {
+        b.runtime.send(&b.lead, "extra hang").unwrap();
+        for status in [ToolStatus::Running, ToolStatus::Failed] {
+            let why = b
+                .next(|n| match &n.event {
+                    Event::Item { item } => item
+                        .tool
+                        .as_ref()
+                        .filter(|t| t.target.starts_with("Try: hang") && t.status == status)
+                        .map(|t| t.output.clone().unwrap_or_default()),
+                    _ => None,
+                })
+                .await;
+            if status == ToolStatus::Running {
+                // it looks as the card opens, then twice a second: now it is between two looks
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                b.runtime.stop(&b.lead);
+            } else {
+                assert!(why.starts_with("Stopped"), "{why}");
+            }
+        }
+        while b.runtime.open(&b.lead).unwrap().2 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
 }
 
 fn main() {
@@ -1278,6 +1371,7 @@ fn main() {
     }
     run!(
         a_tool_the_user_added_asks_before_it_changes_something_and_is_gone_when_off,
+        a_tool_whose_agent_is_gone_right_after_the_stop_was_stopped_too,
         the_lead_gets_conclusions_and_a_helper_cannot_have_helpers,
         an_agent_uses_conduit_without_its_key_and_only_what_it_was_given,
         a_helper_asks_a_colleague_and_the_user_sees_what_was_given,
@@ -1300,6 +1394,7 @@ fn main() {
         looking_never_changes_files_and_changing_asks_and_takes_turns,
         helpers_that_look_work_at_the_same_time,
         several_change_files_at_once_and_only_what_the_user_takes_comes_in,
+        a_change_nobody_decided_on_waits_also_after_a_stop_and_a_restart,
         a_change_that_clashes_writes_nothing_and_the_lead_is_told,
         a_copy_has_no_closed_folder_and_no_way_out,
         stop_ends_the_helpers_and_those_still_waiting_never_start,

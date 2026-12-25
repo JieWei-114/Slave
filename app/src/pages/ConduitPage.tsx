@@ -2,10 +2,11 @@ import { useEffect, useState } from 'react';
 import { api } from '../core/bridge';
 import type { ConduitState, Config } from '../core/types';
 import { SaveBar, Setting } from '../ui/Fields';
-import { type Run, saved, useDraft } from '../ui/useDraft';
+import { Drop } from '../ui/Drop';
+import { type Run, saved, useDraft, quietly } from '../ui/useDraft';
 
 function Form({ config, onSave }: { config: Config; onSave: (config: Config) => void }) {
-  const { draft, setDraft, changed, undo } = useDraft('conduit', config);
+  const { draft, setDraft, changed, undo } = useDraft('conduit', config, (c) => c.conduit);
   const { conduit } = draft;
   const set = (change: Partial<Config['conduit']>) => setDraft({ ...draft, conduit: { ...conduit, ...change } });
   return (
@@ -45,8 +46,8 @@ export function ConduitPage({ run }: { run: Run }) {
   const [key, setKey] = useState('');
   const look = () => run(async () => setState(await api.conduit()));
   useEffect(() => {
-    void run(async () => setConfig(await api.config()));
-    void run(async () => setState(await api.conduit()));
+    void quietly(run, async () => setConfig(await api.config()));
+    void quietly(run, async () => setState(await api.conduit()));
   }, [run]);
   if (!config || !state) return <div className="page" />;
   const keep = (text: string) =>
@@ -81,7 +82,7 @@ export function ConduitPage({ run }: { run: Run }) {
             {!config.conduit.on && <p className="wrong">Agents may not use it yet: choose Yes below, then Save.</p>}
             <div className="line">
               <span>Slave keeps the token. The agents never see it.</span>
-              <button onClick={() => keep('')}>Remove the token</button>
+              <Drop what="the token" label="Remove the token" onDrop={() => void keep('')} />
             </div>
           </>
         ) : (
@@ -115,7 +116,7 @@ export function ConduitPage({ run }: { run: Run }) {
         config={config}
         onSave={(next) =>
           run(async () => {
-            setConfig(saved(await api.setConfig(next)));
+            setConfig(saved(await api.setConfig({ ...(await api.config()), conduit: next.conduit })));
             setState(await api.conduit());
           })
         }

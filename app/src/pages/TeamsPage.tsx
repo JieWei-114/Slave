@@ -3,7 +3,7 @@ import { api, pickFolder } from '../core/bridge';
 import type { Agent, Team } from '../core/types';
 import { Field, Fold, SaveBar, Text } from '../ui/Fields';
 import { Toggles } from '../ui/Pick';
-import { type Run, saved, useDraft } from '../ui/useDraft';
+import { type Run, saved, useDraft, quietly } from '../ui/useDraft';
 
 function Form({ teams, agents, onSave, onBegin }: {
   teams: Team[];
@@ -87,7 +87,7 @@ function Form({ teams, agents, onSave, onBegin }: {
 export function TeamsPage({ agents, run, onOpen }: { agents: Agent[]; run: Run; onOpen: (chat: string) => void }) {
   const [teams, setTeams] = useState<Team[] | null>(null);
   useEffect(() => {
-    void run(async () => setTeams(await api.teams()));
+    void quietly(run, async () => setTeams(await api.teams()));
   }, [run]);
   return (
     <div className="page">

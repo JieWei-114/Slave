@@ -4,7 +4,7 @@ import { every, spell, when } from '../core/state';
 import type { Agent, Chat, Connection, Offer, Saw, Team, Watch, Watched } from '../core/types';
 import { Field, Fold, NumberBox, SaveBar, Text, WordsBox } from '../ui/Fields';
 import { PickFolder, PickWho } from '../ui/Pick';
-import { type Run, saved, useDraft } from '../ui/useDraft';
+import { type Run, saved, useDraft, quietly } from '../ui/useDraft';
 
 const EVERY = [5, 15, 30, 60, 180, 360, 720, 1440];
 const GAPS = [5, 15, 30, 60, 180, 360, 720, 1440];
@@ -186,7 +186,7 @@ function Finds({ id, beat, run }: { id: string; beat: number; run: Run }) {
     let old = false;
     const wait = setTimeout(
       () =>
-        void run(async () => {
+        void quietly(run, async () => {
           const next = await api.found(id, words);
           if (!old) setFound(next);
         }),
@@ -329,13 +329,13 @@ export function WatchPage({ agents, chats, beat, run, onOpen }: {
   const [teams, setTeams] = useState<Team[]>([]);
   const [connections, setConnections] = useState<Connection[]>([]);
   useEffect(() => {
-    void run(async () => {
+    void quietly(run, async () => {
       const states = await api.watches();
       setAll({ states, watches: states.map((w) => w.watch) });
     });
   }, [beat, run]);
   useEffect(() => {
-    void run(async () => {
+    void quietly(run, async () => {
       setTeams(await api.teams());
       setConnections((await api.connections()).connections);
     });

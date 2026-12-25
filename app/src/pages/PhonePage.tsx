@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { api } from '../core/bridge';
 import type { PhoneState } from '../core/types';
-import type { Run } from '../ui/useDraft';
+import { Drop } from '../ui/Drop';
+import { type Run, quietly } from '../ui/useDraft';
 
 type Pairing = Awaited<ReturnType<typeof api.pairPhone>>;
 
@@ -12,7 +13,7 @@ export function PhonePage({ run, beat }: { run: Run; beat: number }) {
   const [known, setKnown] = useState(0);
   const look = () => run(async () => setState(await api.phone()));
   useEffect(() => {
-    void run(async () => setState(await api.phone()));
+    void quietly(run, async () => setState(await api.phone()));
   }, [beat, run]);
   useEffect(() => {
     if (!pairing) return;
@@ -122,16 +123,15 @@ export function PhonePage({ run, beat }: { run: Run; beat: number }) {
               <span>
                 <b>{phone.name}</b> <small>last seen {new Date(phone.seen).toLocaleString()}</small>
               </span>
-              <button
-                onClick={() =>
+              <Drop
+                what={phone.name}
+                onDrop={() =>
                   run(async () => {
                     await api.forgetPhone(phone.id);
                     await look();
                   })
                 }
-              >
-                Remove
-              </button>
+              />
             </div>
           ))}
         </section>

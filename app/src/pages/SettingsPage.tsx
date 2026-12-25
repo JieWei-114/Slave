@@ -3,7 +3,7 @@ import { api } from '../core/bridge';
 import { Remove, SaveBar, Setting, Table, Text } from '../ui/Fields';
 import { THEMES, type Theme, setTheme, theme } from '../core/theme';
 import type { Command, Config } from '../core/types';
-import { type Run, saved, useDraft } from '../ui/useDraft';
+import { type Run, saved, useDraft, quietly } from '../ui/useDraft';
 
 const LIMITS: { id: keyof Config['limits']; name: string; about: string; most: number }[] = [
   { id: 'helpers_at_once', name: 'Helpers at the same time', about: '1 to 8, over all chats', most: 8 },
@@ -16,7 +16,7 @@ function Form({ config, commands, onSave }: {
   commands: Command[];
   onSave: (config: Config, commands: Command[]) => void;
 }) {
-  const c = useDraft('settings', config);
+  const c = useDraft('settings', config, (c) => [c.limits, c.local_ports]);
   const list = useDraft('commands', commands);
   const { limits, local_ports } = c.draft;
   return (
@@ -86,7 +86,7 @@ export function SettingsPage({ commands, run, onCommands }: {
   const [config, setConfig] = useState<Config | null>(null);
   const [look, setLook] = useState(theme);
   useEffect(() => {
-    void run(async () => setConfig(await api.config()));
+    void quietly(run, async () => setConfig(await api.config()));
   }, [run]);
 
   return (
@@ -119,7 +119,8 @@ export function SettingsPage({ commands, run, onCommands }: {
           onSave={(next, list) =>
             run(async () => {
               onCommands(saved(await api.setCommands(list)));
-              setConfig(saved(await api.setConfig(next)));
+              const { limits, local_ports } = next;
+              setConfig(saved(await api.setConfig({ ...(await api.config()), limits, local_ports })));
             })
           }
         />

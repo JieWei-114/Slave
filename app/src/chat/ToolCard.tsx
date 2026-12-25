@@ -9,7 +9,8 @@ interface Props {
   onDecide: (approval: string, allow: boolean, remember: boolean) => void;
 }
 
-/** What Slave does for a local model says itself what it is. */
+/** What Slave does for a local model says itself what it is. It only reads: a command is never named so,
+ * whatever it begins with. */
 const SAID = /^(Web|Notes|Evidence): /;
 const named: Record<string, string> = { Web: 'Search', Notes: 'Notes', Evidence: 'Evidence' };
 const verbs = { edit: 'Edit', run: 'Run', read: 'Read', send: 'Send', other: 'Use' };
@@ -22,7 +23,7 @@ export const ToolCard = memo(({ tool, once, onDecide }: Props) => {
   const { approval } = tool;
   const lines = tool.diff ? diffLines(tool.diff) : [];
   const [open, setOpen] = useState<boolean | null>(null);
-  const said = SAID.exec(tool.target)?.[1];
+  const said = tool.action === 'read' ? SAID.exec(tool.target)?.[1] : undefined;
   const waiting = tool.status === 'waiting';
   const shown = open ?? (waiting || (tool.action === 'edit' && lines.length <= SHORT));
   const more = lines.length > 0 || !!tool.output || tool.target.includes('\n');

@@ -3,7 +3,7 @@ import { api } from '../core/bridge';
 import { sum, tokens, usedNow } from '../core/state';
 import { LocalUse } from '../UsagePanel';
 import type { Agent, Overview, Spent } from '../core/types';
-import type { Run } from '../ui/useDraft';
+import { type Run, quietly } from '../ui/useDraft';
 
 const RANGES = { 1: 'Today', 7: '7 days', 30: '30 days' };
 
@@ -23,7 +23,7 @@ export function UsagePage({ agents, run, beat }: { agents: Agent[]; run: Run; be
   const [days, setDays] = useState(7);
   const [usage, setUsage] = useState<Overview | null>(null);
   useEffect(() => {
-    void run(async () => setUsage(await api.usage(days)));
+    void quietly(run, async () => setUsage(await api.usage(days)));
   }, [days, run, beat]);
   if (!usage) return null;
 

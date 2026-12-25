@@ -17,7 +17,7 @@ interface Props {
   /** Each yes is for this one time only. */
   once?: boolean;
   /** The user takes what it changed, or leaves it. */
-  onSettle: (take: boolean) => Promise<void>;
+  onSettle: (take: boolean) => Promise<unknown>;
   onDecide: (chat: string, approval: string, allow: boolean, remember: boolean) => void;
 }
 

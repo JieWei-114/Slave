@@ -4,7 +4,7 @@ import { Field, Fold, SaveBar, Text } from '../ui/Fields';
 import { PickFolder, PickWho } from '../ui/Pick';
 import { every, folderName } from '../core/state';
 import type { Agent, Chat, Plan, Team } from '../core/types';
-import { type Run, saved, useDraft } from '../ui/useDraft';
+import { type Run, saved, useDraft, quietly } from '../ui/useDraft';
 
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const EVERY = [5, 15, 30, 60, 120, 180, 240, 360, 720];
@@ -180,10 +180,10 @@ export function SchedulePage({ agents, chats, beat, run }: {
   const [plans, setPlans] = useState<Plan[] | null>(null);
   const [teams, setTeams] = useState<Team[]>([]);
   useEffect(() => {
-    void run(async () => setTeams(await api.teams()));
+    void quietly(run, async () => setTeams(await api.teams()));
   }, [run]);
   useEffect(() => {
-    void run(async () => setPlans(await api.plans()));
+    void quietly(run, async () => setPlans(await api.plans()));
   }, [beat, run]);
   const folders = [...new Set(chats.filter((c) => !c.parent).map((c) => c.project))];
 

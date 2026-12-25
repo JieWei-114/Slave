@@ -398,7 +398,10 @@ impl Runtime {
         }
         for (_, card) in open {
             lock(&self.sending).remove(&format!("tool:{}", card.id));
-            self.show(chat, card.item(ToolStatus::Failed, Some("it ended".into()), None));
+            // after a stop the agent may be gone before the next look
+            let stopped = card.sent && Some(card.turn) != self.still(chat);
+            let why = if stopped { STOPPED } else { "it ended" };
+            self.show(chat, card.item(ToolStatus::Failed, Some(why.into()), None));
         }
         // it sees that nobody is there any more, and may close what it opened
         drop(tool);

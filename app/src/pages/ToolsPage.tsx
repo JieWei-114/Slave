@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import { api } from '../core/bridge';
 import type { Config, Extra, ExtraOffer } from '../core/types';
-import { Field, Remove, Setting } from '../ui/Fields';
-import type { Run } from '../ui/useDraft';
+import { Drop } from '../ui/Drop';
+import { Field, Setting } from '../ui/Fields';
+import { type Run, quietly } from '../ui/useDraft';
 
 /** Ready to be turned on. The versions are fixed, so that what was tried is what runs. */
 const READY: Extra[] = [
@@ -89,7 +90,7 @@ function Card({ tool, own, onSave, onRemove }: { tool: Extra; own: boolean; onSa
           </Field>
           <div className="line">
             <button disabled={!!busy || !command.trim()}>{command === tool.command ? 'See what it offers' : 'Try it and save'}</button>
-            {own && <Remove what={tool.name} onClick={() => void onRemove().then(setError)} />}
+            {own && <Drop what={tool.name} onDrop={() => void onRemove().then(setError)} />}
           </div>
         </form>
         {offer && (
@@ -116,7 +117,7 @@ export function ToolsPage({ run }: { run: Run }) {
   const [config, setConfig] = useState<Config | null>(null);
   const [own, setOwn] = useState<Extra | null>(null);
   const [wrong, setWrong] = useState('');
-  useEffect(() => void run(async () => setConfig(await api.config())), [run]);
+  useEffect(() => void quietly(run, async () => setConfig(await api.config())), [run]);
   if (!config) return <div className="page" />;
   const has = (id: string) => config.tools.some((t) => t.id === id);
   const all = [...READY.map((r) => config.tools.find((t) => t.id === r.id) ?? r), ...config.tools.filter((t) => !READY.some((r) => r.id === t.id))];

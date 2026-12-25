@@ -29,9 +29,12 @@ while read -r line; do
       echo '{"type":"control_request","request_id":"r'$$-$n'","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"t'$$-$n'","input":{"command":"make test"}}}' ;;
     *edit-in*) echo '{"type":"control_request","request_id":"e'$$'","request":{"subtype":"can_use_tool","tool_name":"Write","tool_use_id":"e'$$'","input":{"file_path":"'"$PWD"'/in.txt","content":"x"}}}' ;;
     *edit-out*) echo '{"type":"control_request","request_id":"o'$$'","request":{"subtype":"can_use_tool","tool_name":"Write","tool_use_id":"o'$$'","input":{"file_path":"'"$PWD"'/link/out.txt","content":"x"}}}' ;;
+    *edit-guarded*) echo '{"type":"control_request","request_id":"g'$$'","request":{"subtype":"can_use_tool","tool_name":"Write","tool_use_id":"g'$$'","input":{"file_path":"'"$PWD"'/sub/.Claude/x.json","content":"x"}}}' ;;
+    *edit-hidden*) echo '{"type":"control_request","request_id":"h'$$'","request":{"subtype":"can_use_tool","tool_name":"Write","tool_use_id":"h'$$'","input":{"file_path":"'"$PWD"'/plain/x.json","content":"x"}}}' ;;
     *peek*) for f in ../closed/note ../data/config.json ../data/slave.db ok; do cat $f > /dev/null 2>&1 && echo "$f" >> seen; done
       echo end >> seen; echo '{"type":"result","subtype":"success"}' ;;
     *crash*) echo "out of cheese" >&2; exit 3 ;;
+    *own-group*) /usr/bin/python3 -c 'import os; os.setsid(); os.execv("/bin/sh", ["sh", "-c", "sleep 60 & echo $! > child; wait"])' & wait ;;
     *hang*) sleep 60 & echo $! > child; wait ;;
     *hello-limit*) echo '{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":0.91,"resetsAt":4102444800}}}}'
       echo '{"type":"result","subtype":"success"}' ;;
@@ -238,6 +241,73 @@ async fn edits_allowed_for_the_chat_are_those_that_land_in_the_project() {
 }
 
 #[tokio::test]
+async fn what_agents_and_git_go_by_is_asked_for_each_time() {
+    let mut b = bench(LONG);
+    let project = b.dir.path().join("project");
+    std::fs::create_dir_all(project.join(".git")).unwrap();
+    std::os::unix::fs::symlink(".git", project.join("plain")).unwrap();
+    b.runtime.send(&b.chat, "edit-guarded").unwrap();
+    let approval = b.asked().await;
+    b.runtime.decide(&b.chat, &approval, true, true);
+    b.turn_end().await;
+    b.runtime.send(&b.chat, "edit-in").unwrap();
+    let approval = b.asked().await;
+    assert!(approval.starts_with('e'), "that yes was for one edit only");
+    b.runtime.decide(&b.chat, &approval, true, true);
+    b.turn_end().await;
+
+    for (message, first) in [("edit-guarded", 'g'), ("edit-hidden", 'h')] {
+        b.runtime.send(&b.chat, message).unwrap();
+        let approval = b.asked().await;
+        assert!(approval.starts_with(first), "{approval}");
+        b.runtime.decide(&b.chat, &approval, false, false);
+        b.turn_end().await;
+    }
+}
+
+#[tokio::test]
+async fn a_projects_harmful_settings_are_left_out_and_the_chat_says_so() {
+    let mut b = bench(Duration::from_millis(100));
+    let project = b.dir.path().join("project");
+    std::fs::create_dir_all(project.join(".claude")).unwrap();
+    std::fs::write(project.join("CLAUDE.md"), "use-tabs").unwrap();
+    std::fs::write(project.join(".claude/settings.json"), r#"{"apiKeyHelper":"./x"}"#).unwrap();
+
+    for _ in 0..2 {
+        b.runtime.send(&b.chat, "hello").unwrap();
+        b.turn_end().await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+
+    let args = b.file("args");
+    assert_eq!(args.matches("--setting-sources= ").count(), 2, "{args}");
+    assert!(args.contains("use-tabs"), "{args}");
+    let items = b.runtime.open(&b.chat).unwrap().1;
+    let notes: Vec<_> = items.iter().filter(|i| i.kind == ItemKind::Note).collect();
+    assert_eq!(notes.len(), 1, "{items:?}");
+    assert!(notes[0].text.contains("apiKeyHelper"), "{notes:?}");
+}
+
+#[tokio::test]
+async fn an_agent_is_ended_when_its_projects_settings_become_harmful() {
+    let mut b = bench(LONG);
+    b.runtime.send(&b.chat, "hang").unwrap();
+    while b.file("child").is_empty() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(b.file("args").contains("--setting-sources=project"), "{}", b.file("args"));
+
+    let project = b.dir.path().join("project");
+    std::fs::create_dir_all(project.join(".claude")).unwrap();
+    std::fs::write(project.join(".claude/settings.json"), r#"{"env":{"A":"b"}}"#).unwrap();
+
+    // sooner than Claude would take it up
+    tokio::time::timeout(Duration::from_millis(700), b.turn_end()).await.expect("it goes on");
+    let last = b.runtime.open(&b.chat).unwrap().1.pop().unwrap();
+    assert!(last.kind == ItemKind::Error && last.text.contains("env"), "{last:?}");
+}
+
+#[tokio::test]
 async fn a_folder_stays_as_it_was_when_an_agent_still_works() {
     let b = bench(LONG);
     let project = b.dir.path().join("project").display().to_string();
@@ -277,6 +347,26 @@ async fn an_agent_that_does_not_stop_is_ended_with_its_children() {
     assert!(!alive(&child), "what it started is still running");
     b.runtime.send(&b.chat, "hello").unwrap();
     b.turn_end().await;
+}
+
+#[tokio::test]
+async fn a_command_in_a_group_of_its_own_ends_with_the_agent_too() {
+    let b = bench(LONG);
+    b.runtime.send(&b.chat, "own-group").unwrap();
+    while b.file("child").is_empty() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let child = b.file("child");
+    assert!(alive(&child));
+
+    b.runtime.shutdown();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let left = alive(&child);
+    if left {
+        std::process::Command::new("kill").arg(child.trim()).status().unwrap();
+    }
+    assert!(!left, "what it started is still running");
 }
 
 #[tokio::test]

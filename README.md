@@ -58,6 +58,14 @@ Keys are shown to no agent. In an offline folder only the local model can work.
 
 - An added tool that has begun to act cannot be forced to undo it: Stop ends the tool.
 - The browser tool runs outside the sandbox.
+- The sandbox of the other added tools closes the folders you closed, the offline ones and Slave's own
+  data. It leaves the rest open: a tool can reach the internet, and read and write your other files.
+- An added tool says itself which of its parts only read, and those are not asked about. One that
+  says so wrongly changes things without your yes: add only tools you trust.
+- Several helpers change files at the same time only with git 2.45 or later; with an older one they
+  take turns.
+- A project's own settings for Claude (`.claude/settings.json`) are read only if nothing in them could
+  run a program or send the conversation elsewhere. Otherwise they are left out, and the chat says so.
 
 ## Tests
 
@@ -65,6 +73,14 @@ Keys are shown to no agent. In an offline folder only the local model can work.
 cd app
 pnpm test                                   # the window
 cargo test --manifest-path src-tauri/Cargo.toml   # the runtime, with stand-ins for agents and models
+```
+
+The model studio's program has tests of its own, on tiny models of random numbers. They need Apple
+silicon and a Python with `mlx-lm`, such as the one the studio sets up for itself:
+
+```bash
+cd app/src-tauri/studio
+"$HOME/Library/Application Support/dev.vey.slave.next/studio/env/bin/python" -B test_studio.py
 ```
 
 ## Where things are
@@ -77,3 +93,7 @@ app/src-tauri/tests  tests with stand-in agents
 ```
 
 The first Slave, an Angular and FastAPI chat over Ollama, is in the history before the rewrite.
+
+## License
+
+[MIT](LICENSE)

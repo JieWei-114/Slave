@@ -671,10 +671,36 @@ it if it is right, say why if it is not. Then give your whole answer again, corr
     /// the lead is to know.
     async fn review(&self, turn: u64, lead: &Chat, copy: Copy, done: Outcome) -> String {
         let finished = tokio::task::spawn_blocking(move || copy.finish()).await;
-        let change = match finished.map_err(|e| e.to_string()).and_then(|change| change) {
-            Ok(Some(change)) => change,
-            Ok(None) => return "it changed no file that git keeps track of".into(),
-            Err(e) => return format!("what it changed is lost: {e}"),
+        let say = |text: &str| {
+            // unless the chat was deleted in the meantime
+            if lock(&self.store).chat(&lead.id).is_ok() {
+                let id = uuid::Uuid::new_v4().to_string();
+                self.show(&lead.id, Item::text(id, ItemKind::Note, text));
+            }
+        };
+        let copy::Finished { change, left } =
+            match finished.map_err(|e| e.to_string()).and_then(|finished| finished) {
+                Ok(finished) => finished,
+                Err(e) => {
+                    let told = format!("{}'s changes could not be shown: {e}", done.name);
+                    say(&told);
+                    return format!("they are NOT in the folder. {told}");
+                }
+            };
+        let mut apart = String::new();
+        if !left.is_empty() {
+            let left: Vec<_> = left.iter().map(|path| path.display().to_string()).collect();
+            apart = format!(
+                "{} made a git repository of its own, which cannot be brought in with its changes. It is in {}{}",
+                done.name,
+                left.join("; "),
+                if change.is_some() { " until its changes are brought in or left out" } else { "" }
+            );
+            say(&apart);
+            apart.push_str(". ");
+        }
+        let Some(change) = change else {
+            return format!("{apart}it changed no file that git keeps track of");
         };
         let mut item = done.item;
         // deleted in the meantime
@@ -701,9 +727,11 @@ it if it is right, say why if it is not. Then give your whole answer again, corr
             }
         };
         lock(&self.reviews).remove(&item.id);
-        let Some(change) = change else { return "the user has not decided on its changes".into() };
+        let Some(change) = change else {
+            return format!("{apart}the user has not decided on its changes");
+        };
         let files = change.files.join("; ");
-        match change.review {
+        let what = match change.review {
             Review::Taken => format!("the user took its changes; now in the folder: {files}"),
             _ if !change.clash.is_empty() => format!(
                 "its changes are NOT in the folder: they touch the same lines as what is there \
@@ -713,7 +741,8 @@ now, in {}. If they are still wanted, do them again on the files as they are",
             _ => "the user looked at its changes and left them out; they are NOT in the folder. \
 Do not do them again without asking"
                 .into(),
-        }
+        };
+        format!("{apart}{what}")
     }
 
     /// The user takes a change into the folder, or leaves it out. One that clashes goes on

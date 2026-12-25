@@ -27,7 +27,7 @@ use tokio_stream::{Stream, StreamExt};
 use super::{Event, Notice, Runtime, find, lock, now};
 use crate::api;
 use crate::store::Paired;
-use crate::types::{Item, Review};
+use crate::types::Item;
 
 /// The same each time: Tailscale is told of it once.
 pub const PORT: u16 = 47_217;
@@ -361,34 +361,41 @@ impl Runtime {
             running.chain(talks.keys()).cloned().collect()
         };
         let mut at_work = AtWork { running: vec![], waiting: vec![] };
+        // a change waits also when the work around it was stopped, or Slave was closed
+        let mut asks = self.unsettled()?;
         for id in busy {
             // deleted in the meantime
             let Ok((chat, items, _)) = self.open(&id) else { continue };
             if self.is_exam(&chat.project) {
                 continue;
             }
-            let top = chat.parent.clone().unwrap_or_else(|| id.clone());
-            let title = lock(&self.store).chat(&top)?.title;
-            let config = self.config();
-            let agent = config.agent(&chat.agent).map_or(&chat.agent, |a| &a.name);
-            for item in items {
-                let change = item.member.as_ref().and_then(|m| m.change.as_ref());
-                let review = change.is_some_and(|c| c.review == Review::Waiting);
-                if review || item.tool.as_ref().is_some_and(|t| t.approval.is_some()) {
-                    at_work.waiting.push(Waiting {
-                        chat: id.clone(),
-                        top: top.clone(),
-                        title: title.clone(),
-                        agent: agent.clone(),
-                        item,
-                    });
-                }
-            }
+            let asking = |i: &Item| i.tool.as_ref().is_some_and(|t| t.approval.is_some());
+            asks.extend(items.into_iter().filter(asking).map(|item| (id.clone(), item)));
+            let top = chat.parent.unwrap_or(id);
             if !at_work.running.contains(&top) {
                 at_work.running.push(top);
             }
         }
+        for (id, item) in asks {
+            let store = lock(&self.store);
+            let Ok(chat) = store.chat(&id) else { continue };
+            let top = chat.parent.clone().unwrap_or(id);
+            let Ok(title) = store.chat(&top).map(|top| top.title) else { continue };
+            drop(store);
+            let config = self.config();
+            let agent = config.agent(&chat.agent).map_or(chat.agent, |a| a.name.clone());
+            at_work.waiting.push(Waiting { chat: chat.id, top, title, agent, item });
+        }
         Ok(at_work)
+    }
+
+    /// Looked up once; from then on `show` keeps it, as this is asked for again and again.
+    fn unsettled(&self) -> Result<Vec<(String, Item)>, String> {
+        let mut unsettled = lock(&self.unsettled);
+        if unsettled.is_none() {
+            *unsettled = Some(lock(&self.store).changes_waiting()?);
+        }
+        Ok(unsettled.clone().unwrap_or_default())
     }
 
     /// What a phone may ask for, and no more.

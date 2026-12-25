@@ -2,13 +2,13 @@ import { useEffect, useState } from 'react';
 import { api, pickFolder } from '../core/bridge';
 import { ACCESS, home } from '../core/state';
 import type { Access, Folder } from '../core/types';
-import type { Run } from '../ui/useDraft';
+import { type Run, quietly } from '../ui/useDraft';
 
 /** Who may see which folder: one place for all of them. */
 export function FoldersPage({ run }: { run: Run }) {
   const [folders, setFolders] = useState<Folder[] | null>(null);
   useEffect(() => {
-    void run(async () => setFolders(await api.folders()));
+    void quietly(run, async () => setFolders(await api.folders()));
   }, [run]);
   if (!folders) return null;
   const set = (path: string, access: Access) => run(async () => setFolders(await api.setFolder(path, access)));

@@ -26,9 +26,10 @@ import { SchedulePage } from './pages/SchedulePage';
 import { SettingsPage } from './pages/SettingsPage';
 import { type Page, GroupTabs, SideIcon, Sidebar } from './Sidebar';
 import { forget } from './chat/keep';
-import { named } from './core/state';
+import { apply, named, withMember } from './core/state';
 import { useView } from './core/useView';
-import { saved } from './ui/useDraft';
+import { quietly, saved } from './ui/useDraft';
+import { Broken, Guard } from './ui/Guard';
 import type { Agent, Chat, Command, Rule, Team } from './core/types';
 import { VoicePage } from './pages/VoicePage';
 import { UsagePage } from './pages/UsagePage';
@@ -37,7 +38,9 @@ export function App() {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [chats, setChats] = useState<Chat[]>([]);
   const [busy, setBusy] = useState<Set<string>>(new Set());
-  const { view, setView, hear } = useView();
+  /** Chats with a question for the user, their own or a helper's. */
+  const [waiting, setWaiting] = useState<Set<string>>(new Set());
+  const { view, setView, hear, read } = useView();
   const [rules, setRules] = useState<Rule[]>([]);
   const [page, setPage] = useState<Page>('chat');
   const [teams, setTeams] = useState<Team[]>([]);
@@ -64,7 +67,7 @@ export function App() {
     };
     const press = (e: KeyboardEvent) => {
       const act = keys[e.key.toLowerCase()];
-      if (!act || !(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey) return;
+      if (!act || !e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
       e.preventDefault();
       act();
     };
@@ -76,25 +79,44 @@ export function App() {
     setError('');
     try {
       await work();
+      return true;
     } catch (e) {
       setError(String(e));
+      return false;
     }
+  }, []);
+
+  /** What went wrong on one page is not said on the next. */
+  const go = useCallback((next: Page) => {
+    setError('');
+    setPage(next);
   }, []);
 
   const open = useCallback(
     (id: string) =>
       run(async () => {
         wanted.current = id;
-        const next = await api.open(id);
-        // another chat was picked while this one was loading
-        if (wanted.current === id) setView(next);
+        await read(
+          () => api.open(id),
+          (next, since) => {
+            // another chat was picked while this one was loading
+            if (wanted.current === id) setView(since.reduce(apply, next));
+          },
+        );
       }),
-    [run, setView],
+    [run, setView, read],
   );
 
   useEffect(() => {
     let closed = false;
     let close = () => {};
+    let soon: ReturnType<typeof setTimeout> | undefined;
+    const lookWaiting = () => {
+      soon ??= setTimeout(() => {
+        soon = undefined;
+        void quietly(run, async () => setWaiting(new Set((await api.now()).waiting.map((w) => w.top))));
+      }, 200);
+    };
     void run(async () => {
       const off = await onNotice((notice) => {
         announce(notice, wanted.current).catch((e) => setError(String(e)));
@@ -104,13 +126,14 @@ export function App() {
         if (notice.type === 'studio') return setStudioBeat((n) => n + 1);
         if (['exam', 'planned', 'phone', 'voice', 'plans', 'logged', 'watched'].includes(notice.type)) {
           setBeat((n) => n + 1);
-          if (notice.type === 'planned') void run(async () => setChats(await api.chats()));
+          if (notice.type === 'planned') void quietly(run, async () => setChats(await api.chats()));
           return;
         }
         hear(notice);
+        if (notice.type === 'running' || (notice.type === 'item' && (notice.item.tool || notice.item.member))) lookWaiting();
         if (notice.type !== 'running') return;
         // begun on the phone, it is not in the list yet
-        if (notice.running) void run(async () => setChats(await api.chats()));
+        if (notice.running) void quietly(run, async () => setChats(await api.chats()));
         setBusy((old) => {
           const next = new Set(old);
           if (notice.running) next.add(notice.chat);
@@ -120,6 +143,7 @@ export function App() {
       });
       if (closed) return off();
       close = off;
+      lookWaiting();
       // which agents are installed takes the user's shell some seconds to tell
       const agentsKnown = run(async () => setAgents(await api.agents()));
       const [chatList, ruleList, commandList] = await Promise.all([
@@ -136,6 +160,7 @@ export function App() {
     });
     return () => {
       closed = true;
+      clearTimeout(soon);
       close();
     };
   }, [open, run, hear]);
@@ -146,15 +171,19 @@ export function App() {
     return open(id);
   };
 
-  /** With the agent that was used there last. */
-  const create = (project?: string) =>
-    run(async () => {
+  /** With the agent that was used there last. True when a chat is open for it. */
+  const create = async (project?: string) => {
+    let made = false;
+    await run(async () => {
       const folder = project ?? (await pickFolder());
       if (!folder) return;
       const own = chats.filter((c) => !c.parent);
       // one that nothing was said in yet will do
       const empty = own.find((c) => c.project === folder && !c.title);
-      if (empty) return await show(empty.id);
+      if (empty) {
+        made = await show(empty.id);
+        return;
+      }
       const last = own.find((c) => c.project === folder)?.agent ?? own[0]?.agent;
       const known = await api.agents();
       const agent = known.find((a) => a.id === last && a.installed) ?? known.find((a) => a.installed);
@@ -162,8 +191,10 @@ export function App() {
       const chat = await api.create(folder, agent.id);
       setPage('chat');
       setChats(await api.chats());
-      await open(chat.id);
+      made = await open(chat.id);
     });
+    return made;
+  };
 
   const createHere = (project?: string) => create(project ?? view?.chat.project ?? chats[0]?.project);
   creating.current = () => void createHere();
@@ -171,8 +202,8 @@ export function App() {
   const asking = useRef((_: { text: string; error: string | null }) => {});
   asking.current = async ({ text, error }) => {
     if (error) return setError(error);
-    await create(view?.chat.project ?? chats.find((c) => !c.parent)?.project);
-    setGiven(text);
+    // never into the chat that happens to be open
+    if (await create(view?.chat.project ?? chats.find((c) => !c.parent)?.project)) setGiven(text);
   };
   useEffect(() => {
     const off = desktop.on<{ text: string; error: string | null }>('ask', (e) => asking.current(e));
@@ -213,7 +244,7 @@ export function App() {
 
   // another page may have changed them
   useEffect(() => {
-    if (page === 'chat') void run(async () => setTeams(await api.teams()));
+    if (page === 'chat') void quietly(run, async () => setTeams(await api.teams()));
   }, [page, run]);
 
   const showNew = async (id: string) => {
@@ -222,10 +253,12 @@ export function App() {
   };
 
   const showMember = (id: string) =>
-    run(async () => {
-      const { items, running } = await api.open(id);
-      setView((v) => v && { ...v, members: { ...v.members, [id]: { items, running } } });
-    });
+    run(() =>
+      read(
+        () => api.open(id),
+        ({ items, running, n }, since) => setView((v) => v && withMember(v, id, { items, running, n }, since)),
+      ),
+    );
 
   const send = async (text: string, how: How, pictures: string[], files: number[]) => {
     if (!view) return false;
@@ -251,10 +284,11 @@ export function App() {
         agents={agents}
         chats={chats.filter((c) => !c.parent)}
         busy={busy}
+        waiting={waiting}
         beat={beat}
         current={view?.chat.id}
         page={page}
-        onPage={setPage}
+        onPage={go}
         onError={setError}
         onOpen={show}
         onHide={() => setHidden(true)}
@@ -271,7 +305,8 @@ export function App() {
             </button>
           </div>
         )}
-        <GroupTabs page={page} onPage={setPage} />
+        <GroupTabs page={page} onPage={go} />
+        <Guard key={page === 'chat' ? `chat ${view?.chat.id}` : page} instead={<Broken />}>
         {page === 'rules' ? (
           <RulesPage
             rules={rules}
@@ -309,7 +344,7 @@ export function App() {
         ) : page === 'phone' ? (
           <PhonePage run={run} beat={beat} />
         ) : page === 'guide' ? (
-          <GuidePage run={run} onPage={setPage} />
+          <GuidePage run={run} onPage={go} />
         ) : page === 'voice' ? (
           <VoicePage run={run} beat={beat} />
         ) : page === 'usage' ? (
@@ -338,7 +373,7 @@ export function App() {
             onNew={() => create(view.chat.project)}
             chats={chats}
             onVisit={(id) => void show(id)}
-            onPage={setPage}
+            onPage={go}
             onRename={(title) =>
               run(async () => {
                 await api.rename(view.chat.id, title);
@@ -373,6 +408,7 @@ export function App() {
             </button>
           </div>
         )}
+        </Guard>
       </main>
     </div>
   );

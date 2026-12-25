@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { folderName, named, tightest, until, usedNow } from '../core/state';
+import { apply, folderName, named, tightest, until, usedNow, withMember } from '../core/state';
+import { quietly } from '../ui/useDraft';
 import { useView } from '../core/useView';
 import { ToolCard } from '../chat/ToolCard';
 import type { Agent, AtWork, Chat, Command, Notice, Overview } from '../core/types';
@@ -73,7 +74,7 @@ export function Phone() {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [commands, setCommands] = useState<Command[]>([]);
   const [desk, setDesk] = useState<Desk | null>(null);
-  const { view, setView, hear } = useView();
+  const { view, setView, hear, read } = useView();
   const [error, setError] = useState('');
   const [away, setAway] = useState(false);
   const wanted = useRef('');
@@ -98,9 +99,13 @@ export function Phone() {
 
   const open = useCallback(async (id: string) => {
     wanted.current = id;
-    const next = await api.open(id);
-    if (wanted.current === id) setView(next);
-  }, [setView]);
+    await read(
+      () => api.open(id),
+      (next, since) => {
+        if (wanted.current === id) setView(since.reduce(apply, next));
+      },
+    );
+  }, [setView, read]);
 
   // from a notification, with Slave open or not
   useEffect(() => {
@@ -124,7 +129,7 @@ export function Phone() {
     const lookSoon = () => {
       soon ??= setTimeout(() => {
         soon = undefined;
-        void run(look);
+        void quietly(run, look);
       }, 300);
     };
     const connect = () => {
@@ -133,11 +138,12 @@ export function Phone() {
       source = new EventSource('/api/notices');
       source.onopen = () => {
         setAway(false);
+        setError('');
         void run(async () => {
           setAgents(await api.agents());
           setCommands(await api.commands());
         });
-        void run(look);
+        void quietly(run, look);
         if (wanted.current) void run(() => open(wanted.current));
       };
       source.onmessage = (event) => {
@@ -151,7 +157,7 @@ export function Phone() {
         source?.close();
         setAway(true);
         // tells a phone that was removed from a Mac that sleeps
-        void run(look);
+        void quietly(run, look);
         later = setTimeout(connect, 4000);
       };
     };
@@ -198,7 +204,7 @@ export function Phone() {
         onBack={() => {
           wanted.current = '';
           setView(null);
-          void run(look);
+          void quietly(run, look);
         }}
         onDecide={decide}
         onStop={() => run(() => api.stop(view.chat.id))}
@@ -208,10 +214,12 @@ export function Phone() {
           await run(() => api.settle(view.chat.id, item, take));
         }}
         onMember={(id) =>
-          run(async () => {
-            const { items, running } = await api.open(id);
-            setView((v) => v && { ...v, members: { ...v.members, [id]: { items, running } } });
-          })
+          run(() =>
+            read(
+              () => api.open(id),
+              ({ items, running, n }, since) => setView((v) => v && withMember(v, id, { items, running, n }, since)),
+            ),
+          )
         }
       />
     );

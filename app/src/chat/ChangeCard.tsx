@@ -5,7 +5,7 @@ import { ToolCard } from './ToolCard';
 
 interface Props {
   change: Change;
-  onSettle: (take: boolean) => Promise<void>;
+  onSettle: (take: boolean) => Promise<unknown>;
 }
 
 const REVIEW = { waiting: 'Not in your folder yet', taken: 'In your folder', left: 'Left out' };

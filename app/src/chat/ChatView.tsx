@@ -11,6 +11,8 @@ import { Files } from './Files';
 import { SpentLine } from './SpentLine';
 import { ACCESS, type View, add, drawnFrom, folderName, grouped, summary, tokens, waits } from '../core/state';
 import { ToolCard } from './ToolCard';
+import { CopyButton } from '../ui/CopyButton';
+import { Guard } from '../ui/Guard';
 import type { Page } from '../Sidebar';
 import type { Agent, Chat, Command, Item, Rule, Team } from '../core/types';
 
@@ -33,7 +35,7 @@ interface Props {
   /** This team works here from now on. */
   onSaved: (team: Team) => void;
   /** The steps of a helper that is done are wanted. */
-  onSettle: (item: string, take: boolean) => Promise<void>;
+  onSettle: (item: string, take: boolean) => Promise<unknown>;
   onMember: (chat: string) => void;
   onVisit: (chat: string) => void;
   /** All chats of the user. */
@@ -56,7 +58,7 @@ function Details({ view }: { view: View }) {
     <Popover
       className="right"
       title="About this chat"
-      label={share === null ? 'Details' : <span className={share >= 80 ? 'high' : ''}>Memory {share}%</span>}
+      label={share === null ? 'Details' : <span className={share >= 80 ? 'high' : ''}>Context {share}%</span>}
     >
       <dl>
         <dt>Folder</dt>
@@ -69,7 +71,7 @@ function Details({ view }: { view: View }) {
         )}
         {used != null && (
           <>
-            <dt>Memory</dt>
+            <dt>Context</dt>
             <dd title="How much of the conversation the agent holds">
               {tokens(used)}
               {size ? ` of ${tokens(size)}` : ''} tokens
@@ -200,6 +202,8 @@ export function ChatView(props: Props) {
   const closed = access === 'none' || (offline && !agent?.offline);
   const list = useRef<HTMLDivElement>(null);
   const atEnd = useRef(true);
+  /** The user reads further up. */
+  const [above, setAbove] = useState(false);
   const waiting = waits(view);
   // a long chat would take a second to draw: its end first, and what is before it as it is scrolled to
   const [first, setFirst] = useState(() => Math.max(items.length - AT_ONCE, 0));
@@ -242,7 +246,12 @@ export function ChatView(props: Props) {
     [chat.id],
   );
 
-  const show = (item: Item) =>
+  const show = (item: Item) => (
+    <Guard key={item.id} instead={<div className="item">{item.text || 'This step could not be shown.'}</div>}>
+      {draw(item)}
+    </Guard>
+  );
+  const draw = (item: Item) =>
     item.member ? (
       <MemberCard
         key={item.id}
@@ -261,7 +270,12 @@ export function ChatView(props: Props) {
         <Pictures names={item.pictures} load={(name) => api.picture(chat.id, name)} />
         <Files files={item.files} onKeep={(file) => api.fileKeep(chat.id, item.id, file).catch((e) => onError(String(e)))} />
         {item.kind === 'text' ? <Answer text={item.text} /> : item.text}
-        {item.kind === 'text' && !(running && item === items.at(-1)) && <ReadButton text={item.text} onError={onError} />}
+        {item.kind === 'text' && !(running && item === items.at(-1)) && (
+          <>
+            <ReadButton text={item.text} onError={onError} />
+            <CopyButton className="read" what="Copy this answer" text={() => item.text} />
+          </>
+        )}
       </div>
     );
 
@@ -283,6 +297,7 @@ export function ChatView(props: Props) {
         onScroll={(e) => {
           const { scrollTop, scrollHeight, clientHeight } = e.currentTarget;
           atEnd.current = scrollHeight - scrollTop - clientHeight < 40;
+          setAbove(scrollHeight - scrollTop - clientHeight > clientHeight / 2);
           if (scrollTop < clientHeight) earlier();
         }}
       >
@@ -297,8 +312,20 @@ export function ChatView(props: Props) {
           ),
         )}
         {!items.length && !running && <h2>What should it do in {folderName(chat.project)}?</h2>}
-        {running && !waiting && <div className="working">{status ?? 'Working…'}</div>}
+        {running && !waiting && <div className="working" role="status">{status ?? 'Working…'}</div>}
       </div>
+      {above && (
+        <div className="latest">
+          <button
+            onClick={() => {
+              atEnd.current = true;
+              list.current?.scrollTo({ top: list.current.scrollHeight });
+            }}
+          >
+            {waiting ? 'It waits for you ↓' : 'Latest ↓'}
+          </button>
+        </div>
+      )}
       <Composer
         running={running}
         closed={closed}

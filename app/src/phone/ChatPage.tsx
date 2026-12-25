@@ -19,7 +19,7 @@ interface Props {
   onBack: () => void;
   onDecide: (chat: string, approval: string, allow: boolean) => void;
   onMember: (chat: string) => void;
-  onSettle: (item: string, take: boolean) => Promise<void>;
+  onSettle: (item: string, take: boolean) => Promise<unknown>;
   onError: (error: string) => void;
   onSend: (text: string, discuss: boolean, pictures: string[], files: number[]) => Promise<boolean>;
   onStop: () => void;

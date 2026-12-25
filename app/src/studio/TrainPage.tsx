@@ -3,13 +3,14 @@ import { api } from '../core/bridge';
 import { size } from '../core/size';
 import { when } from '../core/state';
 import { Field, Fold, NumberBox } from '../ui/Fields';
-import type { Run } from '../ui/useDraft';
-import { Bar, Drop } from './Bar';
+import { type Run, quietly } from '../ui/useDraft';
+import { Bar } from './Bar';
+import { Drop } from '../ui/Drop';
 import { Chart } from './Chart';
 import { Settings, wrongRules } from './Settings';
 import { count, learning, PARTS, planned, short, SPEC, WAYS } from './shape';
 import type { Begin, Model, Said, Spec, StudioState, TrainRun } from './types';
-import { quietly, useStudio } from './useStudio';
+import { useStudio } from './useStudio';
 
 /** What is being written, kept while other pages are looked at. */
 interface Draft {

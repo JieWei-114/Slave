@@ -2,7 +2,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { Answer, Offered, Said, StudioState } from '../studio/types';
 import type { View } from './state';
-import type { Access, Agent, Chat, Command, ConduitState, Config, Connection, Did, Disk, Exam, Exercise, Extra, ExtraOffer, Folder, Found, Given, Lessons, Machine, Notice, Offer, Overview, PhoneState, Plan, Rule, Saw, Sent, Team, VoiceState, Watch, Watched, WebHit, WebStep } from './types';
+import type { Access, Agent, AtWork, Chat, Command, ConduitState, Config, Connection, Did, Disk, Exam, Exercise, Extra, ExtraOffer, Folder, Found, Given, Lessons, Machine, Notice, Offer, Overview, PhoneState, Plan, Rule, Saw, Sent, Team, VoiceState, Watch, Watched, WebHit, WebStep } from './types';
 
 /** In a browser (tests only) the same backend is reached over HTTP; the page's #hash is its token. */
 const token = location.hash.slice(1);
@@ -22,6 +22,8 @@ export const api = {
   agents: () => call<Agent[]>('agents'),
   chats: () => call<Chat[]>('chats'),
   create: (project: string, agent: string) => call<Chat>('create', { project, agent }),
+  /** Which chats work, and which wait for the user. */
+  now: () => call<AtWork>('now'),
   open: (id: string) => call<View>('open', { id }),
   folders: () => call<Folder[]>('folders'),
   setFolder: (path: string, access: Access) => call<Folder[]>('set_folder', { path, access }),
@@ -105,7 +107,6 @@ export const api = {
   hear: (sound?: string) => call<string>('hear', { sound }),
   discuss: (id: string, text: string, pictures: string[], files: number[]) => call<null>('discuss', { id, text, pictures, files }),
   send: (id: string, text: string, pictures: string[], files: number[]) => call<null>('send', { id, text, pictures, files }),
-  /** This agent answers first, then the chat's own goes on with that. */
   /** Another chat answers with what it knows, and this one goes on with it. */
   askChat: (id: string, other: string, text: string, pictures: string[], files: number[]) =>
     call<null>('ask_chat', { id, other, text, pictures, files }),

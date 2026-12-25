@@ -3,7 +3,8 @@ import { api, pickFolder } from '../core/bridge';
 import { Field, Text } from '../ui/Fields';
 import { home, score, tokens } from '../core/state';
 import type { Agent, Attempt, Exam, Exercise, Rule } from '../core/types';
-import type { Run } from '../ui/useDraft';
+import { Drop } from '../ui/Drop';
+import { type Run, quietly } from '../ui/useDraft';
 
 const MARKS = { passed: 'Passed', failed: 'Failed', error: 'Could not be tried' };
 const seconds = (ms: number) => `${Math.round(ms / 1000)}s`;
@@ -142,7 +143,7 @@ export function ExercisesPage({ agents, rules, beat, run }: {
   const [open, setOpen] = useState('');
   const [editing, setEditing] = useState<Exercise | null>(null);
   useEffect(() => {
-    void run(async () => setExam(await api.exam()));
+    void quietly(run, async () => setExam(await api.exam()));
   }, [beat, run]);
   if (!exam) return null;
 
@@ -266,9 +267,7 @@ export function ExercisesPage({ agents, rules, beat, run }: {
                 <button disabled={running !== null} title="Its marks so far are dropped when it changes" onClick={() => setEditing(e)}>
                   Edit
                 </button>
-                <button disabled={running !== null} onClick={() => void save(exercises.filter((x) => x.id !== e.id))}>
-                  Remove
-                </button>
+                <Drop what="it and its marks" disabled={running !== null} onDrop={() => void save(exercises.filter((x) => x.id !== e.id))} />
               </span>
             </h2>
             <p className="pre">{e.task}</p>

@@ -21,12 +21,14 @@ export function useMic(told: Told) {
   const gone = useRef(false);
   const tell = useRef(told);
   tell.current = told;
+  const stop = useRef(async (_: boolean) => {});
 
   useEffect(() => {
     gone.current = false;
     return () => {
       gone.current = true;
-      now.current?.cancel();
+      // what was said until now still goes where it was meant to
+      void stop.current(true);
     };
   }, []);
 
@@ -52,7 +54,7 @@ export function useMic(told: Told) {
     }
   }, []);
 
-  const stop = useCallback(async (keep: boolean) => {
+  const end = useCallback(async (keep: boolean) => {
     const recording = now.current;
     now.current = null;
     if (!recording) return;
@@ -64,7 +66,6 @@ export function useMic(told: Told) {
     try {
       const sound = await recording.finish();
       const text = sound && (await api.hear(sound));
-      if (gone.current) return;
       if (text) tell.current.onText(text);
       else tell.current.onError('Nothing was heard. Is the right microphone chosen in System Settings, Sound?');
     } catch (e) {
@@ -73,16 +74,18 @@ export function useMic(told: Told) {
     setState('off');
   }, []);
 
+  stop.current = end;
+
   useEffect(() => {
     if (state !== 'on') return;
     const tick = setInterval(() => setSeconds((s) => s + 1), 1000);
     return () => clearInterval(tick);
   }, [state]);
   useEffect(() => {
-    if (seconds >= MOST) void stop(true);
-  }, [seconds, stop]);
+    if (seconds >= MOST) void end(true);
+  }, [seconds, end]);
 
   const time = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
-  return { state, time, level, start, stop };
+  return { state, time, level, start, stop: end };
 }
 

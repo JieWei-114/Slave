@@ -3,7 +3,8 @@ import { api } from '../core/bridge';
 import { when } from '../core/state';
 import { Field, Fold, NumberBox, Text } from '../ui/Fields';
 import type { Run } from '../ui/useDraft';
-import { Bar, Drop } from './Bar';
+import { Bar } from './Bar';
+import { Drop } from '../ui/Drop';
 import type { ExampleSet, StudioState } from './types';
 import { useStudio } from './useStudio';
 

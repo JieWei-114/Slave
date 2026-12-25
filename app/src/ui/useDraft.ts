@@ -36,4 +36,11 @@ export function useDraft<T extends object>(name: string, now: T, of: (it: T) => 
   return { draft, setDraft, changed, undo: () => setDraft(now) };
 }
 
-export type Run = (work: () => Promise<unknown>) => Promise<void>;
+/** Does what the user asked for, and shows what goes wrong. False when it did. */
+export type Run = (work: () => Promise<unknown>) => Promise<boolean>;
+
+/** Reads something for the page by itself: what went wrong is told, but a message that is there for the
+ * user to read stays, as nobody asked for this. */
+export function quietly(run: Run, work: () => Promise<unknown>) {
+  return work().catch((e: unknown) => run(() => Promise.reject(e)));
+}

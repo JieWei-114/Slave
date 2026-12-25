@@ -25,5 +25,7 @@ export function keep<T>(empty: T) {
 }
 
 export const words = keep('');
+/** The other chat that is asked. */
+export const asked = keep('');
 /** On its way: it waits for Conduit. */
 export const going = keep(false);

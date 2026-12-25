@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { api } from '../core/bridge';
 import { folderName } from '../core/state';
 import type { Did } from '../core/types';
-import type { Run } from '../ui/useDraft';
+import { type Run, quietly } from '../ui/useDraft';
 
 /** What was changed and run, by whom, and who allowed it. */
 export function ActivityPage({ run, beat, onOpen }: { run: Run; beat: number; onOpen: (chat: string) => void }) {
@@ -12,7 +12,7 @@ export function ActivityPage({ run, beat, onOpen }: { run: Run; beat: number; on
     let old = false;
     const wait = setTimeout(
       () =>
-        void run(async () => {
+        void quietly(run, async () => {
           const next = await api.activity(words);
           if (!old) setList(next);
         }),
