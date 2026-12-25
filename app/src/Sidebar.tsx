@@ -81,6 +81,8 @@ interface Props {
   agents: Agent[];
   chats: Chat[];
   busy: Set<string>;
+  /** They go on only when the user answers. */
+  waiting: Set<string>;
   beat: number;
   current?: string;
   page: Page;
@@ -135,7 +137,7 @@ export function GroupTabs({ page, onPage }: { page: Page; onPage: (page: Page) =
 }
 
 export function Sidebar(props: Props) {
-  const { agents, chats, busy, beat, current, page, onPage, onError, onOpen, onCreate, onFolder, onRemove, onHide } = props;
+  const { agents, chats, busy, waiting, beat, current, page, onPage, onError, onOpen, onCreate, onFolder, onRemove, onHide } = props;
   const [removing, setRemoving] = useState('');
   const [words, setWords] = useState('');
   const [found, setFound] = useState<Found[] | null>(null);
@@ -214,7 +216,11 @@ export function Sidebar(props: Props) {
                   <button className="open" onClick={() => onOpen(c.id)}>
                     <span className="title">{c.title || 'New chat'}</span>
                     <span className="sub">
-                      {busy.has(c.id) && <i className="dot" aria-label="Working" />}
+                      {waiting.has(c.id) ? (
+                        <b className="waits">Waits for you</b>
+                      ) : (
+                        busy.has(c.id) && <i className="dot" role="img" aria-label="Working" />
+                      )}
                       {name(c.agent)}
                     </span>
                   </button>

@@ -4,7 +4,7 @@ import { Field, Fold, SaveBar, Text } from '../ui/Fields';
 import { folderName } from '../core/state';
 import { Toggles } from '../ui/Pick';
 import type { Agent, AgentConfig, Config, Connection } from '../core/types';
-import { type Run, saved, useDraft } from '../ui/useDraft';
+import { type Run, saved, useDraft, quietly } from '../ui/useDraft';
 import { KeyField } from './ConnectionsPage';
 
 const KINDS: Record<AgentConfig['kind'], { label: string; program: string }> = {
@@ -50,11 +50,11 @@ function Fields({ agent, kept, connections, hasKey, found, onEyes, onKey, onChan
   /** Its address as it was saved: a key given now goes with that one. */
   kept: string | undefined;
   hasKey: boolean;
-  onKey: (key: string) => Promise<void>;
+  onKey: (key: string) => Promise<boolean>;
   connections: Connection[];
   /** What Slave found out about it; none for a new one. */
   found: Agent | undefined;
-  onEyes: () => Promise<void>;
+  onEyes: () => Promise<unknown>;
   onChange: (agent: AgentConfig) => void;
 }) {
   const own = agent.kind === 'local' || agent.kind === 'service';
@@ -176,7 +176,7 @@ function Fields({ agent, kept, connections, hasKey, found, onEyes, onKey, onChan
 }
 
 /** Whether a local model can look at pictures, and the program it needs for it. */
-function Eyes({ agent, onSetUp }: { agent: Agent; onSetUp: () => Promise<void> }) {
+function Eyes({ agent, onSetUp }: { agent: Agent; onSetUp: () => Promise<unknown> }) {
   const [busy, setBusy] = useState(false);
   return (
     <div className="field wide">
@@ -210,10 +210,10 @@ function Form({ config, agents, connections, keys, onSave, onKey, onEyes }: {
   connections: Connection[];
   keys: string[];
   onSave: (config: Config) => void;
-  onKey: (id: string, key: string) => Promise<void>;
-  onEyes: () => Promise<void>;
+  onKey: (id: string, key: string) => Promise<boolean>;
+  onEyes: () => Promise<unknown>;
 }) {
-  const { draft, setDraft, changed, undo } = useDraft('agents', config);
+  const { draft, setDraft, changed, undo } = useDraft('agents', config, (c) => c.agents);
   const [open, setOpen] = useState(-1);
   const set = (next: AgentConfig[]) => setDraft({ ...draft, agents: next });
   return (
@@ -266,7 +266,7 @@ export function AgentsPage({ agents, run, onAgents }: { agents: Agent[]; run: Ru
   const [connections, setConnections] = useState<Connection[]>([]);
   const [keys, setKeys] = useState<string[]>([]);
   useEffect(() => {
-    void run(async () => {
+    void quietly(run, async () => {
       setConnections((await api.connections()).connections);
       setKeys(await api.agentKeys());
       setConfig(await api.config());
@@ -293,7 +293,7 @@ export function AgentsPage({ agents, run, onAgents }: { agents: Agent[]; run: Ru
           }
           onSave={(next) =>
             run(async () => {
-              setConfig(saved(await api.setConfig(next)));
+              setConfig(saved(await api.setConfig({ ...(await api.config()), agents: next.agents })));
               setKeys(await api.agentKeys());
               await onAgents();
             })

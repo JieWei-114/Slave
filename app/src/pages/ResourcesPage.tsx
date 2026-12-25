@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { api } from '../core/bridge';
 import { type By, KINDS, percent, shares, size, sorted } from '../core/size';
 import type { Group, Machine } from '../core/types';
-import type { Run } from '../ui/useDraft';
+import { type Run, quietly } from '../ui/useDraft';
 import { DiskCard } from './DiskCard';
 
 const COLUMNS: Record<By, string> = { name: 'Name', cpu: 'CPU', memory: 'Memory' };
@@ -22,7 +22,7 @@ export function ResourcesPage({ run }: { run: Run }) {
     let later: ReturnType<typeof setTimeout> | undefined;
     let gone = false;
     const look = async () => {
-      if (!document.hidden) await run(async () => setMachine(await api.machine()));
+      if (!document.hidden) await quietly(run, async () => setMachine(await api.machine()));
       if (!gone) later = setTimeout(look, EVERY);
     };
     void look();
@@ -35,6 +35,7 @@ export function ResourcesPage({ run }: { run: Run }) {
 
   const { memory, cores, groups } = machine;
   const shown = sorted(kind ? groups.filter((g) => g.kind === kind) : groups, by, turned);
+  const asked = shares(machine).reduce((all, s) => all + s.sum, 0);
   const toggle = (id: string) =>
     setOpen((old) => {
       const next = new Set(old);
@@ -68,6 +69,7 @@ export function ResourcesPage({ run }: { run: Run }) {
           ))}
         </div>
         <p className={memory.swap > memory.total / 4 ? 'wrong' : ''}>
+          {asked > memory.total && `Together they ask for ${size(asked)}, more than there is: macOS packs some of it smaller. `}
           Another {size(memory.swap)} did not fit and lies on the disk (swap).
           {memory.swap > memory.total / 4 && ' That makes everything slow: close what you do not need.'}
         </p>

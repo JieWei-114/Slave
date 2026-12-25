@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { api } from '../core/bridge';
 import { size } from '../core/size';
 import type { Disk, DiskShare, Place } from '../core/types';
-import type { Run } from '../ui/useDraft';
+import { type Run, quietly } from '../ui/useDraft';
 
 /** What each is, and what happens if it goes. */
 const WHAT: Record<DiskShare['what'], { name: string; about: string; again?: true }> = {
@@ -106,11 +106,11 @@ export function DiskCard({ run }: { run: Run }) {
   const [disk, setDisk] = useState<Disk | null>(null);
   const looking = disk?.looking ?? null;
   useEffect(() => {
-    void run(async () => setDisk(await api.disk()));
+    void quietly(run, async () => setDisk(await api.disk()));
   }, [run]);
   useEffect(() => {
     if (looking === null) return;
-    const later = setTimeout(() => void run(async () => setDisk(await api.disk())), 700);
+    const later = setTimeout(() => void quietly(run, async () => setDisk(await api.disk())), 700);
     return () => clearTimeout(later);
   }, [disk, looking, run]);
   if (!disk) return null;

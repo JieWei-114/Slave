@@ -5,9 +5,14 @@ export interface Thread {
   first?: number;
   items: Item[];
   running: boolean;
+  /** The last notice that is in it already. */
+  n?: number;
   /** What the agent is busy with, while nothing else comes. */
   status?: string;
 }
+
+/** Text that is added twice would be there twice. */
+const has = (thread: Thread, notice: Notice) => (notice.n ?? Infinity) <= (thread.n ?? 0);
 
 /** The open chat. */
 export interface View extends Thread {
@@ -19,6 +24,7 @@ export interface View extends Thread {
 }
 
 function step<T extends Thread>(thread: T, notice: Notice): T {
+  if (has(thread, notice)) return thread;
   switch (notice.type) {
     case 'running':
       return { ...thread, running: notice.running, status: undefined };
@@ -60,6 +66,7 @@ export function apply(view: View, notice: Notice): View {
     if (!member) return view;
     return { ...view, members: { ...view.members, [notice.chat]: step(member, notice) } };
   }
+  if (has(view, notice)) return view;
   if (notice.type === 'usage') return { ...view, chat: { ...view.chat, usage: notice.usage } };
   if (notice.type === 'spent') return { ...view, chat: { ...view.chat, spent: notice.spent } };
   const next = step(view, notice);
@@ -68,6 +75,10 @@ export function apply(view: View, notice: Notice): View {
   if (added?.status !== 'running' || view.members[added.chat]) return next;
   return { ...next, members: { ...next.members, [added.chat]: { first: added.turn, items: [], running: false } } };
 }
+
+/** A helper's steps, read just now, with what came while they were read. */
+export const withMember = (view: View, id: string, thread: Thread, since: Notice[]): View =>
+  since.filter((notice) => notice.chat === id).reduce(apply, { ...view, members: { ...view.members, [id]: thread } });
 
 /** What a helper did for one of the questions it was given, if that is known. */
 export function turnOf(thread: Thread | undefined, turn: number): Item[] | undefined {

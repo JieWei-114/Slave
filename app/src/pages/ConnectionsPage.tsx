@@ -3,7 +3,8 @@ import { api } from '../core/bridge';
 import { when } from '../core/state';
 import type { Action, Connection, Sent, Value } from '../core/types';
 import { Field, Fold, NumberBox, Remove, SaveBar, Text, WordsBox } from '../ui/Fields';
-import { type Run, saved, useDraft } from '../ui/useDraft';
+import { Drop } from '../ui/Drop';
+import { type Run, saved, useDraft, quietly } from '../ui/useDraft';
 
 const MODES: Record<Connection['mode'], [name: string, about: string]> = {
   read: ['Only look', 'Agents can read. Whatever would change something is refused.'],
@@ -136,7 +137,7 @@ function ActionFields({ action, onChange, onRemove }: { action: Action; onChange
 }
 
 /** Goes straight to its file; it is never shown again. */
-export function KeyField({ has, wide, onKey }: { has: boolean; wide?: boolean; onKey: (key: string) => Promise<void> }) {
+export function KeyField({ has, wide, onKey }: { has: boolean; wide?: boolean; onKey: (key: string) => Promise<boolean> }) {
   const [key, setKey] = useState('');
   return (
     <div className={wide ? 'field wide' : 'field'}>
@@ -150,15 +151,19 @@ export function KeyField({ has, wide, onKey }: { has: boolean; wide?: boolean; o
           placeholder={has ? 'A new one' : 'As the service wants it'}
           onChange={(e) => setKey(e.target.value)}
         />
-        <button
-          disabled={!key.trim() && !has}
-          onClick={async () => {
-            await onKey(key);
-            setKey('');
-          }}
-        >
-          {!key.trim() && has ? 'Take away' : 'Keep'}
-        </button>
+        {!key.trim() && has ? (
+          <Drop what="the key" label="Take away" onDrop={() => void onKey('')} />
+        ) : (
+          <button
+            disabled={!key.trim()}
+            onClick={async () => {
+              // one that was not kept is not typed again
+              if (await onKey(key)) setKey('');
+            }}
+          >
+            Keep
+          </button>
+        )}
       </div>
     </div>
   );
@@ -167,7 +172,7 @@ export function KeyField({ has, wide, onKey }: { has: boolean; wide?: boolean; o
 function Sends({ connection, beat, run, onOpen }: { connection: string; beat: number; run: Run; onOpen: (chat: string) => void }) {
   const [sends, setSends] = useState<Sent[]>([]);
   useEffect(() => {
-    void run(async () => setSends(await api.sends(connection)));
+    void quietly(run, async () => setSends(await api.sends(connection)));
   }, [connection, beat, run]);
   if (!sends.length) return null;
   return (
@@ -195,7 +200,7 @@ function Form({ all, keys, beat, run, onSave, onKey, onOpen }: {
   beat: number;
   run: Run;
   onSave: (all: Connection[]) => void;
-  onKey: (id: string, key: string) => Promise<void>;
+  onKey: (id: string, key: string) => Promise<boolean>;
   onOpen: (chat: string) => void;
 }) {
   const { draft, setDraft, changed, undo } = useDraft('connections', all);
@@ -299,7 +304,7 @@ function Form({ all, keys, beat, run, onSave, onKey, onOpen }: {
 export function ConnectionsPage({ beat, run, onOpen }: { beat: number; run: Run; onOpen: (chat: string) => void }) {
   const [all, setAll] = useState<{ connections: Connection[]; keys: string[] } | null>(null);
   useEffect(() => {
-    void run(async () => setAll(await api.connections()));
+    void quietly(run, async () => setAll(await api.connections()));
   }, [run]);
   return (
     <div className="page">

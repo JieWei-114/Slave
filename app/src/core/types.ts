@@ -460,7 +460,8 @@ export interface AtWork {
   waiting: { chat: string; top: string; title: string; agent: string; item: Item }[];
 }
 
-export type Notice = { chat: string } & (
+/** `n` counts them: an opened chat says up to which one it holds. */
+export type Notice = { chat: string; n?: number } & (
   | { type: 'item'; item: Item }
   | { type: 'delta'; id: string; text: string }
   | { type: 'usage'; usage: Usage }

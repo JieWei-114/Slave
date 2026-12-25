@@ -1,13 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../core/bridge';
-import type { Run } from '../ui/useDraft';
+import { type Run, quietly } from '../ui/useDraft';
 import type { StudioState } from './types';
-
-/** Reads something for the page by itself: what went wrong is told, but a message that is there for the
- * user to read stays, as nobody asked for this. */
-export function quietly(run: Run, work: () => Promise<unknown>) {
-  return work().catch((e: unknown) => run(() => Promise.reject(e)));
-}
 
 /** What there is, read again as the studio moves on: one look at a time, and the last is never missed. */
 export function useStudio(beat: number, run: Run): StudioState | null {

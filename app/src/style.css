@@ -612,3 +612,9 @@ input[type='file'] { padding: 5px var(--s-2) !important; }
 .tool-card details[open] > * + * { margin-top: var(--s-3); }
 .tool-card details form { display: grid; gap: var(--s-2); }
 .tool-card ul { max-height: 260px; margin: 0; padding-left: var(--s-5); overflow-y: auto; font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.waits { margin-right: var(--s-1); font-weight: 600; color: var(--warn); }
+.latest { position: relative; height: 0; text-align: center; }
+.latest button { position: absolute; bottom: var(--s-2); left: 50%; transform: translateX(-50%); border-radius: 99px; box-shadow: var(--shadow-2); }
+.code { position: relative; }
+.code .copy { display: grid; place-items: center; position: absolute; top: var(--s-1); right: var(--s-1); background: var(--bg-elev); opacity: 0; }
+.code:hover .copy, .code .copy:focus-visible { opacity: 1; }

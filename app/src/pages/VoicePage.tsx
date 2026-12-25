@@ -4,7 +4,7 @@ import { api, desktop } from '../core/bridge';
 import { ANYWHERE, KEYS } from '../core/keys';
 import { Field, SaveBar, Setting, Text } from '../ui/Fields';
 import type { Config, VoiceState } from '../core/types';
-import { type Run, saved, useDraft } from '../ui/useDraft';
+import { type Run, saved, useDraft, quietly } from '../ui/useDraft';
 
 type Voice = Config['voice'];
 type Reader = Awaited<ReturnType<typeof api.readers>>[number];
@@ -17,7 +17,7 @@ const FIRST = ['zh', 'en', 'ms'];
 const place = (r: Reader) => (FIRST.indexOf(r.language.slice(0, 2)) + FIRST.length + 1) % (FIRST.length + 1);
 
 function Form({ config, readers, onSave }: { config: Config; readers: Reader[]; onSave: (config: Config) => void }) {
-  const { draft, setDraft, changed, undo } = useDraft('voice', config);
+  const { draft, setDraft, changed, undo } = useDraft('voice', config, (c) => c.voice);
   const [may, setMay] = useState(true);
   useEffect(() => {
     // the user gives the right in System Settings and comes back
@@ -107,12 +107,12 @@ export function VoicePage({ run, beat }: { run: Run; beat: number }) {
   const [readers, setReaders] = useState<Reader[]>([]);
   const [trying, setTrying] = useState(false);
   useEffect(() => {
-    void run(async () => setState(await api.voice()));
+    void quietly(run, async () => setState(await api.voice()));
   }, [beat, run]);
   useEffect(() => {
-    void run(async () => setConfig(await api.config()));
+    void quietly(run, async () => setConfig(await api.config()));
     // the Mac can take a while to list them
-    void run(async () => setReaders(await api.readers()));
+    void quietly(run, async () => setReaders(await api.readers()));
   }, [run]);
   if (!state || !config) return null;
 
@@ -164,7 +164,7 @@ export function VoicePage({ run, beat }: { run: Run; beat: number }) {
         readers={readers}
         onSave={(next) =>
           run(async () => {
-            setConfig(saved(await api.setConfig(next)));
+            setConfig(saved(await api.setConfig({ ...(await api.config()), voice: next.voice })));
             setState(await api.voice());
           })
         }

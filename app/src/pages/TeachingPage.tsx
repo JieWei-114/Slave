@@ -4,7 +4,7 @@ import { diffWords, when } from '../core/state';
 import type { Agent, AgentConfig, Exercise, Lesson, Lessons } from '../core/types';
 import { Field, Fold, Text } from '../ui/Fields';
 import { Toggles } from '../ui/Pick';
-import type { Run } from '../ui/useDraft';
+import { type Run, quietly } from '../ui/useDraft';
 
 const STAGES: Record<Lesson['state'], string> = {
   open: 'Waits for you',
@@ -171,7 +171,7 @@ export function TeachingPage({ agents, beat, run }: { agents: Agent[]; beat: num
   const [configs, setConfigs] = useState<AgentConfig[]>([]);
   const [open, setOpen] = useState('');
   useEffect(() => {
-    void run(async () => {
+    void quietly(run, async () => {
       setAll(await api.lessons());
       setExercises((await api.exam()).exercises);
       setConfigs((await api.config()).agents);

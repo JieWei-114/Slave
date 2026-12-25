@@ -11,3 +11,9 @@ it('takes the evidence off the end of an answer, and nothing else', () => {
   ]);
   expect(evidence('See "this" https://a.test').sources).toEqual([]);
 });
+
+it('does not hang the window on a long line that is nearly evidence', () => {
+  const start = performance.now();
+  evidence(`[1] "${'」http://a…'.repeat(1000)} x`);
+  expect(performance.now() - start).toBeLessThan(200);
+});

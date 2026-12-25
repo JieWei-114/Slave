@@ -5,7 +5,7 @@ import { useDraft } from '../ui/useDraft';
 interface Props {
   rules: Rule[];
   agents: Agent[];
-  onSave: (rules: Rule[]) => Promise<void>;
+  onSave: (rules: Rule[]) => Promise<unknown>;
 }
 
 /** Who does which work. Slave keeps to it whenever a chat has these agents as helpers. */

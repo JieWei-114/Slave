@@ -5,7 +5,7 @@ import { AttachButton, Uploads } from './Files';
 import { Chosen } from './Pictures';
 import { useFiles } from './useFiles';
 import { usePictures } from './usePictures';
-import { going, words } from './keep';
+import { asked as askedChat, going, words } from './keep';
 import { WebButton } from './WebPanel';
 import { MicButton } from '../voice/MicButton';
 import { PAGES, type Page } from '../Sidebar';
@@ -61,7 +61,8 @@ export function Composer(props: Props) {
   const setDraft = (text: string) => words.set(props.chat, () => text);
   const sending = going.use(props.chat);
   const [picked, setPicked] = useState(0);
-  const [chosen, setChosen] = useState('');
+  const chosen = askedChat.use(props.chat);
+  const setChosen = (id: string) => askedChat.set(props.chat, () => id);
   // it may have been deleted meanwhile
   const other = others.find((c) => c.id === chosen);
   const [hidden, setHidden] = useState(false);
@@ -176,10 +177,11 @@ export function Composer(props: Props) {
       }}
     >
       {choices.length > 0 && (
-        <ul className="commands" role="listbox" aria-label={typed === undefined ? 'Your other chats' : 'Commands'}>
+        <ul id="choices" className="commands" role="listbox" aria-label={typed === undefined ? 'Your other chats' : 'Commands'}>
           {choices.map((c, n) => (
             <li
               key={c.key}
+              id={`choice-${n}`}
               role="option"
               aria-selected={n === at}
               ref={(li) => {
@@ -212,6 +214,9 @@ export function Composer(props: Props) {
         aria-label="Message"
         autoFocus
         rows={1}
+        aria-autocomplete="list"
+        aria-controls={choices.length ? 'choices' : undefined}
+        aria-activedescendant={choices.length ? `choice-${at}` : undefined}
         ref={box}
         value={draft}
         placeholder={placeholder}

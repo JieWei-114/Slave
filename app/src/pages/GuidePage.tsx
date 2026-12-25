@@ -3,7 +3,7 @@ import { api, desktop } from '../core/bridge';
 import { ANYWHERE, HERE, KEYS } from '../core/keys';
 import type { Config } from '../core/types';
 import type { Page } from '../Sidebar';
-import type { Run } from '../ui/useDraft';
+import { type Run, quietly } from '../ui/useDraft';
 
 const Keys = ({ keys }: { keys: string }) => (
   <span className="keys">
@@ -29,7 +29,7 @@ export function GuidePage({ run, onPage }: { run: Run; onPage: (page: Page) => v
   const [ready, setReady] = useState(true);
   const [may, setMay] = useState(true);
   useEffect(() => {
-    void run(async () => {
+    void quietly(run, async () => {
       setVoice((await api.config()).voice);
       setReady((await api.voice()).ready);
     });

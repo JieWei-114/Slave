@@ -82,12 +82,3 @@ export function Bar({ state, run }: { state: StudioState; run: Run }) {
   );
 }
 
-/** Asks once more before it removes. */
-export function Drop({ what, about, disabled, onDrop }: { what: string; about?: string; disabled?: boolean; onDrop: () => void }) {
-  const [sure, setSure] = useState(false);
-  return (
-    <button disabled={disabled} title={about} onBlur={() => setSure(false)} onClick={() => (sure ? onDrop() : setSure(true))}>
-      {sure ? `Remove ${what} for good?` : 'Remove'}
-    </button>
-  );
-}
