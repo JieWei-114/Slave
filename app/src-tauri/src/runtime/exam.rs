@@ -13,7 +13,7 @@ use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::sync::oneshot;
 
-use super::{Ask, Event, Runtime, end, lock, now};
+use super::{Ask, Event, Programs, Runtime, end, lock, now};
 use crate::config::AgentKind;
 use crate::exercises::{self, Check, Exercise};
 use crate::lock as offline_lock;
@@ -54,9 +54,9 @@ pub struct Attempt {
 }
 
 pub(super) struct Exam {
-    stop: AtomicBool,
-    done: AtomicUsize,
-    total: usize,
+    pub stop: AtomicBool,
+    pub done: AtomicUsize,
+    pub total: usize,
 }
 
 #[derive(Serialize)]
@@ -122,7 +122,7 @@ impl Runtime {
             }
         }
         if chosen.is_empty() || takers.is_empty() {
-            return Err("pick at least one exercise and one agent".into());
+            return Err("pick at least one test and one agent".into());
         }
         let exam = Arc::new(Exam {
             stop: AtomicBool::new(false),
@@ -132,7 +132,7 @@ impl Runtime {
         {
             let mut current = lock(&self.exam);
             if current.is_some() {
-                return Err("the agents are still at their exercises".into());
+                return Err("the agents are still at their tests".into());
             }
             *current = Some(exam.clone());
         }
@@ -148,11 +148,16 @@ impl Runtime {
                         if exam.stop.load(Ordering::Relaxed) {
                             return;
                         }
-                        let attempt = runtime.sit(&exam, exercise, &agent.id, agent.kind).await;
+                        let attempt =
+                            runtime.sit(&exam, exercise, &agent.id, agent.kind, None).await;
                         if exam.stop.load(Ordering::Relaxed) {
                             return;
                         }
-                        let _ = lock(&runtime.store).add_attempt(&attempt);
+                        let kept = lock(&runtime.store).add_attempt(&attempt);
+                        if let Err(e) = kept {
+                            let what = format!("the result of \"{}\" was not kept", exercise.name);
+                            let _ = runtime.log(&agent.name, "", "", &what, &e);
+                        }
                         exam.done.fetch_add(1, Ordering::Relaxed);
                         runtime.tell("", Event::Exam);
                     }
@@ -178,19 +183,21 @@ impl Runtime {
     pub(super) fn clear_exams(&self, files: bool) {
         let chats = lock(&self.store).chats().unwrap_or_default();
         for chat in chats.iter().filter(|c| self.is_exam(&c.project)) {
-            let _ = self.delete(&chat.id);
+            let _ = self.clear_chat(&chat.id);
         }
         if files {
             let _ = std::fs::remove_dir_all(self.exams());
         }
     }
 
-    async fn sit(
+    /// `role`: in place of the agent's own.
+    pub(super) async fn sit(
         self: &Arc<Self>,
         exam: &Exam,
         exercise: &Exercise,
         agent: &str,
         kind: AgentKind,
+        role: Option<&str>,
     ) -> Attempt {
         let mut attempt = Attempt {
             exercise: exercise.id.clone(),
@@ -204,7 +211,7 @@ impl Runtime {
             spent: Spent::default(),
         };
         let folder = self.exams().join(uuid::Uuid::new_v4().to_string());
-        let done = self.try_it(exam, exercise, kind, &folder, &mut attempt).await;
+        let done = self.try_it(exam, exercise, kind, role, &folder, &mut attempt).await;
         match done {
             Ok(passed) => attempt.mark = if passed { Mark::Passed } else { Mark::Failed },
             Err(e) => attempt.detail = e,
@@ -218,6 +225,7 @@ impl Runtime {
         exam: &Exam,
         exercise: &Exercise,
         kind: AgentKind,
+        role: Option<&str>,
         folder: &Path,
         attempt: &mut Attempt,
     ) -> Result<bool, String> {
@@ -235,6 +243,9 @@ impl Runtime {
             team: vec![],
         };
         lock(&self.store).add_chat(&chat)?;
+        if let Some(role) = role {
+            lock(&self.roles).insert(chat.id.clone(), role.into());
+        }
         let (sender, ended) = oneshot::channel();
         lock(&self.ends).insert(chat.id.clone(), sender);
         let told = format!("{RULES}\n\n{}", exercise.task);
@@ -242,8 +253,10 @@ impl Runtime {
             shown: Some(&exercise.name),
             told: &told,
             pictures: &[],
+            files: &[],
             look: !exercise.changes(),
             talk: None,
+            again: None,
         };
         let begun = Instant::now();
         let ended = match self.begin(&chat.id, &ask) {
@@ -265,7 +278,8 @@ impl Runtime {
         if let Some(live) = lock(&self.live).remove(&chat.id) {
             end(live.pid);
         }
-        let _ = self.delete(&chat.id);
+        let _ = self.clear_chat(&chat.id);
+        lock(&self.roles).remove(&chat.id);
 
         let last = |kind| items.iter().rfind(|i| i.kind == kind).map(|i| i.text.clone());
         let answer = last(ItemKind::Text).unwrap_or_default();
@@ -290,7 +304,8 @@ impl Runtime {
                 for (path, body) in &hidden {
                     put(folder, path, body)?;
                 }
-                let (passed, said) = check(command, folder, self.path().await).await?;
+                let (passed, said) =
+                    check(command, folder, self.path().await, &self.programs).await?;
                 attempt.detail = tail(said.trim(), 3_000);
                 Ok(passed)
             }
@@ -333,8 +348,16 @@ impl Runtime {
     }
 }
 
+/// Never through a link: the agent may have put one there that leads out of the copy.
 fn put(folder: &Path, path: &str, body: &[u8]) -> Result<(), String> {
     let file = folder.join(path);
+    let mut there = folder.to_owned();
+    for part in Path::new(path) {
+        there.push(part);
+        if there.is_symlink() {
+            std::fs::remove_file(&there).map_err(|e| format!("{path}: {e}"))?;
+        }
+    }
     let parent = file.parent().unwrap_or(folder);
     std::fs::create_dir_all(parent)
         .and_then(|()| std::fs::write(&file, body))
@@ -397,6 +420,7 @@ pub async fn check(
     command: &str,
     folder: &Path,
     path: &std::ffi::OsStr,
+    programs: &Programs,
 ) -> Result<(bool, String), String> {
     let folder = folder.canonicalize().map_err(|e| e.to_string())?;
     let mut child = Command::new(offline_lock::PROGRAM)
@@ -414,7 +438,7 @@ pub async fn check(
         .kill_on_drop(true)
         .spawn()
         .map_err(|e| format!("the check did not start: {e}"))?;
-    let pid = child.id().and_then(|id| i32::try_from(id).ok());
+    let held = programs.hold(&child);
     let mut out = child.stdout.take().ok_or("no output")?;
     let mut said = Vec::new();
     let work = async {
@@ -428,12 +452,35 @@ pub async fn check(
     };
     let status = tokio::time::timeout(CHECK_TIME, work).await;
     // whatever it left behind
-    end(pid);
+    drop(held);
     let said = String::from_utf8_lossy(&said).into_owned();
     match status {
         Ok(status) => Ok((status.is_ok_and(|s| s.success()), said)),
         Err(_) => {
             Ok((false, format!("{said}\nThe check took over {} seconds.", CHECK_TIME.as_secs())))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_test_is_not_written_through_a_link_the_agent_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let (copy, outside) = (dir.path().join("copy"), dir.path().join("outside"));
+        std::fs::create_dir_all(&copy).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("a.js"), "the user's").unwrap();
+        std::os::unix::fs::symlink(&outside, copy.join("tests")).unwrap();
+        std::os::unix::fs::symlink(outside.join("a.js"), copy.join("b.js")).unwrap();
+
+        put(&copy, "tests/a.js", b"test").unwrap();
+        put(&copy, "b.js", b"test").unwrap();
+
+        assert_eq!(std::fs::read_to_string(outside.join("a.js")).unwrap(), "the user's");
+        assert_eq!(std::fs::read_to_string(copy.join("tests/a.js")).unwrap(), "test");
+        assert_eq!(std::fs::read_to_string(copy.join("b.js")).unwrap(), "test");
     }
 }

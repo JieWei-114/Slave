@@ -16,6 +16,7 @@ pub struct Claude {
     /// Under exam only: its own sandbox is the lock then, and is told of them.
     closed: Vec<PathBuf>,
     model: Option<String>,
+    role: String,
     project: PathBuf,
     /// The answer being streamed: its id, and its text blocks by index.
     message: String,
@@ -33,11 +34,18 @@ pub struct Claude {
 }
 
 impl Claude {
-    pub fn new(model: Option<String>, project: PathBuf, exam: bool, closed: Vec<PathBuf>) -> Self {
+    pub fn new(
+        model: Option<String>,
+        role: String,
+        project: PathBuf,
+        exam: bool,
+        closed: Vec<PathBuf>,
+    ) -> Self {
         Self {
             closed,
             exam,
             model,
+            role,
             project,
             message: String::new(),
             blocks: HashMap::new(),
@@ -138,8 +146,11 @@ impl Claude {
         let mut steps = vec![];
         for (n, block) in message["content"].as_array().into_iter().flatten().enumerate() {
             match str_at(block, "/type") {
-                // Slave shows its helpers itself
-                "tool_use" if str_at(block, "/name").starts_with("mcp__team__") => {}
+                // Slave shows its helpers, and what it does itself for an agent
+                "tool_use"
+                    if ["mcp__team__", "mcp__hands__", "mcp__tool_"]
+                        .iter()
+                        .any(|own| str_at(block, "/name").starts_with(own)) => {}
                 "tool_use" => {
                     let tool = self.describe(str_at(block, "/name"), &block["input"]);
                     steps.push(self.set_tool(str_at(block, "/id"), tool));
@@ -281,6 +292,9 @@ impl Adapter for Claude {
         args.push(format!("--tools={TOOLS}"));
         args.push(format!("--settings={settings}"));
         args.extend(self.model.iter().map(|m| format!("--model={m}")));
+        if !self.role.is_empty() {
+            args.push(format!("--append-system-prompt={}", self.role));
+        }
         args.extend(resume.map(|id| format!("--resume={id}")));
         args
     }
@@ -375,7 +389,7 @@ mod tests {
     use super::*;
 
     fn claude() -> Claude {
-        Claude::new(None, "/p".into(), false, vec![])
+        Claude::new(None, String::new(), "/p".into(), false, vec![])
     }
 
     fn ask(tool: &str, input: Value) -> Value {

@@ -4,7 +4,7 @@ import { api, desktop } from '../core/bridge';
 import { ANYWHERE, KEYS } from '../core/keys';
 import { Field, SaveBar, Setting, Text } from '../ui/Fields';
 import type { Config, VoiceState } from '../core/types';
-import { type Run, useDraft } from '../ui/useDraft';
+import { type Run, saved, useDraft } from '../ui/useDraft';
 
 type Voice = Config['voice'];
 type Reader = Awaited<ReturnType<typeof api.readers>>[number];
@@ -17,7 +17,7 @@ const FIRST = ['zh', 'en', 'ms'];
 const place = (r: Reader) => (FIRST.indexOf(r.language.slice(0, 2)) + FIRST.length + 1) % (FIRST.length + 1);
 
 function Form({ config, readers, onSave }: { config: Config; readers: Reader[]; onSave: (config: Config) => void }) {
-  const { draft, setDraft, changed, undo } = useDraft(config);
+  const { draft, setDraft, changed, undo } = useDraft('voice', config);
   const [may, setMay] = useState(true);
   useEffect(() => {
     // the user gives the right in System Settings and comes back
@@ -35,6 +35,7 @@ function Form({ config, readers, onSave }: { config: Config; readers: Reader[]; 
       <section className="card">
         <Setting name="Voice" about="One of this Mac's. More are in System Settings, Accessibility, Spoken Content">
           <select value={voice.reader} onChange={(e) => set({ reader: e.target.value })}>
+            {!readers.some((r) => r.name === voice.reader) && <option>{voice.reader}</option>}
             {languages.map((code) => (
               <optgroup key={code} label={language(code)}>
                 {readers
@@ -109,10 +110,9 @@ export function VoicePage({ run, beat }: { run: Run; beat: number }) {
     void run(async () => setState(await api.voice()));
   }, [beat, run]);
   useEffect(() => {
-    void run(async () => {
-      setReaders(await api.readers());
-      setConfig(await api.config());
-    });
+    void run(async () => setConfig(await api.config()));
+    // the Mac can take a while to list them
+    void run(async () => setReaders(await api.readers()));
   }, [run]);
   if (!state || !config) return null;
 
@@ -164,7 +164,7 @@ export function VoicePage({ run, beat }: { run: Run; beat: number }) {
         readers={readers}
         onSave={(next) =>
           run(async () => {
-            setConfig(await api.setConfig(next));
+            setConfig(saved(await api.setConfig(next)));
             setState(await api.voice());
           })
         }

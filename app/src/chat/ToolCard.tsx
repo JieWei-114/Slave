@@ -9,7 +9,10 @@ interface Props {
   onDecide: (approval: string, allow: boolean, remember: boolean) => void;
 }
 
-const verbs = { edit: 'Edit', run: 'Run', read: 'Read', other: 'Use' };
+/** What Slave does for a local model says itself what it is. */
+const SAID = /^(Web|Notes|Evidence): /;
+const named: Record<string, string> = { Web: 'Search', Notes: 'Notes', Evidence: 'Evidence' };
+const verbs = { edit: 'Edit', run: 'Run', read: 'Read', send: 'Send', other: 'Use' };
 
 /** Changes past this many lines open on demand, except while they wait for an answer. */
 const SHORT = 40;
@@ -19,23 +22,26 @@ export const ToolCard = memo(({ tool, once, onDecide }: Props) => {
   const { approval } = tool;
   const lines = tool.diff ? diffLines(tool.diff) : [];
   const [open, setOpen] = useState<boolean | null>(null);
+  const said = SAID.exec(tool.target)?.[1];
   const waiting = tool.status === 'waiting';
   const shown = open ?? (waiting || (tool.action === 'edit' && lines.length <= SHORT));
   const more = lines.length > 0 || !!tool.output || tool.target.includes('\n');
   const added = lines.filter((l) => l.kind === 'add').length;
   const removed = lines.filter((l) => l.kind === 'del').length;
+  // outside of the project each edit is asked for
+  const inside = tool.target.split(', ').every((p) => !p.startsWith('/') && !p.split('/').includes('..'));
 
   return (
     <div className={`tool ${tool.status}`}>
       <button className="head" disabled={!more} aria-expanded={shown} onClick={() => setOpen(!shown)}>
-        <span className="verb">{verbs[tool.action]}</span>
-        <code>{shown ? tool.target : tool.target.split('\n')[0]}</code>
+        <span className="verb">{said ? named[said] : verbs[tool.action]}</span>
+        {said ? <span className="said">{tool.target.replace(SAID, '')}</span> : <code>{shown ? tool.target : tool.target.split('\n')[0]}</code>}
         {tool.action === 'edit' && (
           <span className="count">
             <b className="add">+{added}</b> <b className="del">−{removed}</b>
           </span>
         )}
-        <span className="status">{statusText[tool.status]}</span>
+        <span className="status">{said === 'Evidence' ? (tool.status === 'done' ? 'Checked' : 'Look yourself') : statusText[tool.status]}</span>
       </button>
       {shown && lines.length > 0 && (
         <pre className="diff">
@@ -50,9 +56,9 @@ export const ToolCard = memo(({ tool, once, onDecide }: Props) => {
       {approval && (
         <div className="ask">
           <button className="primary" onClick={() => onDecide(approval, true, false)}>
-            Allow
+            {tool.action === 'send' ? 'Send it' : 'Allow'}
           </button>
-          {!once && (tool.action === 'edit' || tool.action === 'run') && (
+          {!once && (tool.action === 'run' || (tool.action === 'edit' && inside)) && (
             <button onClick={() => onDecide(approval, true, true)}>
               {tool.action === 'edit' ? 'Allow all edits in this chat' : 'Allow this command in this chat'}
             </button>

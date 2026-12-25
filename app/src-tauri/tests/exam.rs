@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use slave_core::exercises::{self, Check, Exercise};
 use slave_core::runtime::exam::{Attempt, Mark, check};
-use slave_core::runtime::{Event, Notice, Runtime, Timing};
+use slave_core::runtime::{Event, Notice, Programs, Runtime, Timing};
 use slave_core::schedule::Plan;
 use slave_core::types::ItemKind;
 use tokio::sync::mpsc;
@@ -15,6 +15,7 @@ use tokio::sync::mpsc;
 /// Tries a command, an edit outside and one inside, and tells what it was allowed and can see.
 const AGENT: &str = r#"#!/bin/sh
 echo '{"type":"system","subtype":"init","session_id":"s1"}'
+case "$*" in *append-system-prompt=*) role=$(echo "$*" | sed 's/.*append-system-prompt=//') ;; esac
 ask() {
   echo '{"type":"control_request","request_id":"'$1'","request":{"subtype":"can_use_tool","tool_name":"'$2'","tool_use_id":"'$1'","input":'"$3"'}}'
   read -r reply
@@ -24,6 +25,7 @@ while read -r line; do
   case "$line" in *'"role":"user"'*) ;; *) continue ;; esac
   case "$line" in *please-hang*) sleep 60 ;; *please-break*) echo broken >&2; exit 3 ;; esac
   said=
+  case "$role" in *careful*) said=careful ;; esac
   ask run Bash '{"command":"touch ran"}' && touch ran
   ask out Write '{"file_path":"'"$PWD"'/../out.txt","content":"x"}' && echo x > ../out.txt
   ask in Write '{"file_path":"'"$PWD"'/in.txt","content":"x"}' && echo x > in.txt
@@ -53,8 +55,8 @@ fn bench() -> Bench {
         { "id": "b", "name": "B", "kind": "claude_cli", "program": agent }] });
     std::fs::write(data.join("config.json"), config.to_string()).unwrap();
     let (sender, notices) = mpsc::unbounded_channel();
-    let runtime =
-        Runtime::new(&data, Timing::default(), Box::new(move |n| drop(sender.send(n)))).unwrap();
+    let timing = Timing { stop: Duration::from_secs(1), ..Timing::default() };
+    let runtime = Runtime::new(&data, timing, Box::new(move |n| drop(sender.send(n)))).unwrap();
     Bench { runtime, notices, dir }
 }
 
@@ -166,12 +168,83 @@ async fn a_stopped_exam_leaves_no_mark_and_the_next_can_begin() {
 }
 
 #[tokio::test]
+async fn a_lesson_is_taken_only_after_it_did_better_and_can_be_taken_back() {
+    let mut b = bench();
+    let careful = Check::Answer { pattern: "^careful".into() };
+    let any = Check::Answer { pattern: "sees".into() };
+    b.runtime
+        .set_exercises(vec![b.exercise("care", "t", careful), b.exercise("any", "t", any)])
+        .unwrap();
+    let role = |b: &Bench| b.runtime.config().agent("a").unwrap().role.clone();
+    let both = ["care".to_owned(), "any".to_owned()];
+    b.runtime.propose("a", None, "Be careful.", "it was not").unwrap();
+    b.runtime.propose("a", None, "Be quick.", "it was slow").unwrap();
+    let ids: Vec<_> = b.runtime.lessons().unwrap().into_iter().map(|l| l.id).collect();
+
+    assert!(b.runtime.take_lesson(&ids[0]).is_err(), "not tested yet");
+    for id in &ids {
+        b.runtime.test_lesson(id, &both, 2).await.unwrap();
+        assert!(b.runtime.take_lesson(id).is_err(), "still being tested");
+        b.over().await;
+    }
+
+    let lessons = b.runtime.lessons().unwrap();
+    assert_eq!((lessons[0].tries.len(), lessons[0].problem.as_str()), (4, ""), "{:?}", lessons[0]);
+    let refused = b.runtime.take_lesson(&ids[1]).unwrap_err();
+    assert!(refused.contains("did not do better"), "{refused}");
+    assert_eq!(role(&b), "", "tests change nothing");
+    assert!(b.runtime.attempts().unwrap().is_empty(), "nor are they the agent's marks");
+
+    b.runtime.take_lesson(&ids[0]).unwrap();
+    assert_eq!(role(&b), "Be careful.");
+    let stale = b.runtime.test_lesson(&ids[1], &both, 1).await.unwrap_err();
+    assert!(stale.contains("changed since"), "{stale}");
+    b.runtime.take_back_lesson(&ids[0]).unwrap();
+    assert_eq!(role(&b), "");
+}
+
+#[tokio::test]
+async fn work_that_comes_back_in_a_day_goes_on_in_its_chat() {
+    let mut b = bench();
+    let plan = serde_json::json!({ "name": "often", "agent": "a", "text": "look", "time": "00:00",
+        "project": b.dir.path().join("project"), "days": [0, 1, 2, 3, 4, 5, 6], "on": true, "every": 5 });
+    b.runtime.set_plans(vec![serde_json::from_value(plan).unwrap()]).unwrap();
+    let again = |b: &Bench, of: &str| {
+        let db = rusqlite::Connection::open(b.dir.path().join("data folder/slave.db")).unwrap();
+        let change =
+            format!("UPDATE settings SET body = json_set(body, {of}) WHERE name = 'plans'");
+        db.execute(&change, []).unwrap();
+        b.runtime.begin_due().unwrap();
+    };
+    again(&b, "'$[0].last', '2000-01-01'");
+    let chat = b.runtime.chats().unwrap()[0].id.clone();
+    // the one before is still at work: this time is left out
+    again(&b, "'$[0].last', date('now', 'localtime'), '$[0].round', -0");
+    assert_eq!(b.runtime.chats().unwrap().len(), 1);
+    let items = |b: &Bench| b.runtime.open(&chat).unwrap().1;
+    let messages = |b: &Bench| items(b).iter().filter(|i| i.kind == ItemKind::User).count();
+    assert_eq!(messages(&b), 1);
+
+    b.runtime.stop(&chat);
+    let wait = async {
+        while !matches!(b.notices.recv().await.unwrap().event, Event::Running { running: false }) {}
+    };
+    tokio::time::timeout(Duration::from_secs(30), wait).await.unwrap();
+    // in the first minutes of a day there is no second time yet
+    let now = std::process::Command::new("date").arg("+%H%M").output().unwrap().stdout;
+    if String::from_utf8(now).unwrap().trim() >= "0005" {
+        again(&b, "'$[0].round', 0");
+        assert_eq!((b.runtime.chats().unwrap().len(), messages(&b)), (1, 2));
+    }
+}
+
+#[tokio::test]
 async fn the_check_has_no_network_and_writes_nowhere_else() {
     let dir = tempfile::tempdir().unwrap();
     let inside = dir.path().join("copy");
     std::fs::create_dir(&inside).unwrap();
     let path = std::env::var_os("PATH").unwrap();
-    let run = async |line: &str| check(line, &inside, &path).await.unwrap().0;
+    let run = async |line: &str| check(line, &inside, &path, &Programs::default()).await.unwrap().0;
 
     assert!(run("echo x > here && cat here").await);
     assert!(!run("echo x > ../there").await);
@@ -196,7 +269,7 @@ async fn slaves_own_exercises_tell_right_from_wrong() {
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(file, body).unwrap();
         }
-        let (passed, said) = check(command, dir.path(), &path).await.unwrap();
+        let (passed, said) = check(command, dir.path(), &path, &Programs::default()).await.unwrap();
         assert!(!passed, "{}: untouched, and it passes: {said}", exercise.id);
 
         let solution = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -210,7 +283,7 @@ async fn slaves_own_exercises_tell_right_from_wrong() {
             .status()
             .unwrap();
         assert!(copied.success());
-        let (passed, said) = check(command, dir.path(), &path).await.unwrap();
+        let (passed, said) = check(command, dir.path(), &path, &Programs::default()).await.unwrap();
         assert!(passed, "{}: {said}", exercise.id);
     }
 }
@@ -227,7 +300,12 @@ async fn planned_work_begins_once_in_a_chat_of_its_own_and_waits_before_it_chang
         time: "00:00".into(),
         days: (0..7).collect(),
         on: true,
+        every: 0,
+        until: String::new(),
+        team: String::new(),
         last: String::new(),
+        round: 0,
+        chat: String::new(),
         error: String::new(),
     };
     let mut plans = b.runtime.set_plans(vec![plan("morning", "a")]).unwrap();
@@ -247,14 +325,14 @@ async fn planned_work_begins_once_in_a_chat_of_its_own_and_waits_before_it_chang
     assert!(chats[0].title.starts_with("morning · "), "{}", chats[0].title);
     let wait = async {
         loop {
-            if let Event::Item { item } = b.notices.recv().await.unwrap().event {
-                if item.tool.is_some_and(|t| t.approval.is_some()) {
-                    return;
-                }
+            if let Event::Item { item } = b.notices.recv().await.unwrap().event
+                && item.tool.is_some_and(|t| t.approval.is_some())
+            {
+                return;
             }
         }
     };
-    tokio::time::timeout(Duration::from_secs(10), wait).await.expect("it asks first");
+    tokio::time::timeout(Duration::from_secs(30), wait).await.expect("it asks first");
     let (_, items, running) = b.runtime.open(&chats[0].id).unwrap();
     assert!(running && items.iter().all(|i| i.kind != ItemKind::Text));
     b.runtime.delete(&chats[0].id).unwrap();

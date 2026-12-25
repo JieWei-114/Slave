@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { apply, diffLines, perFile, turnOf, type View, waits, expand, grouped, score, summary, tightest, until, usedNow } from './state';
+import { apply, diffLines, drawnFrom, perFile, turnOf, type View, waits, expand, grouped, score, summary, tightest, until, usedNow } from './state';
 import type { Chat, Item } from './types';
 
 const view = (items: Item[] = []): View => ({ chat: { id: 'c' } as Chat, items, running: true, access: 'all', members: {} });
@@ -87,4 +87,11 @@ test("git's diff is split by file, also when there is nothing to show line by li
   expect(files.map((f) => f.file)).toEqual(['a b.ts', 'gone (deleted)', 'p.png']);
   expect(files[0]!.diff.trim()).toBe('@@ -1 +1 @@\n-x\n+diff --git not a header');
   expect(files[2]!.diff).toBe('Binary files a/p.png and b/p.png differ');
+});
+
+test('what a search led to is drawn, and the drawing comes to an end', () => {
+  for (const [first, sought, from] of [[4800, 4321, 4301], [4800, 4900, 4800], [4800, 3, 0], [4800, -1, 0], [0, -1, 0]] as const) {
+    expect(drawnFrom(first, sought)).toBe(from);
+    expect(drawnFrom(from, sought)).toBe(from);
+  }
 });

@@ -1,7 +1,7 @@
 export type ToolStatus = 'running' | 'waiting' | 'done' | 'failed' | 'denied';
 
 export interface Tool {
-  action: 'edit' | 'run' | 'read' | 'other';
+  action: 'edit' | 'run' | 'read' | 'send' | 'other';
   target: string;
   diff?: string;
   output?: string;
@@ -16,6 +16,10 @@ export interface Member {
   turn: number;
   agent: string;
   task: string;
+  /** Its chat is one of the user's own, not a helper's. */
+  elsewhere?: boolean;
+  /** Word for word all it was told; empty in older chats. */
+  given?: string;
   /** What it does for whom, when that is not simply the lead's task. */
   note?: string;
   changes: boolean;
@@ -41,6 +45,25 @@ export interface Item {
   member?: Member;
   /** Names of pictures the user sent with it. */
   pictures?: string[];
+  files?: ChatFile[];
+}
+
+/** A file of a message; it is in Conduit. */
+export interface ChatFile {
+  /** 3 is F3 there. */
+  id: number;
+  name: string;
+  pages: number;
+  /** In the user's knowledge, not this chat's alone. */
+  kept: boolean;
+}
+
+/** Where a file that was given stands. */
+export interface Given {
+  state: 'waiting' | 'key' | 'reading' | 'ready' | 'error';
+  problem: string | null;
+  file: ChatFile | null;
+  read: number;
 }
 
 /** Tokens really used, everything that was sent again included. */
@@ -77,6 +100,12 @@ export interface Agent {
   installed: boolean;
   /** Runs on this machine, kept off the network. */
   offline: boolean;
+  /** It can be given pictures. */
+  sees: boolean;
+  /** Its model could, once the program for it is there. */
+  could_see: boolean;
+  /** It can give work to others. */
+  leads: boolean;
 }
 
 /** A kind of work and who does it: the first agent, the next if it fails, and who checks it. */
@@ -96,12 +125,20 @@ export interface AgentConfig {
   /** Empty for a new one. */
   id: string;
   name: string;
-  kind: 'claude_cli' | 'codex_app_server' | 'local';
+  kind: 'claude_cli' | 'codex_app_server' | 'local' | 'service';
+  /** Of a service: where it is. */
+  address?: string;
+  /** Of a service: its model takes pictures. */
+  sees?: boolean;
   program: string;
   about: string;
   model: string | null;
   context: number;
   thinking: boolean;
+  /** Said to it before every conversation. */
+  role: string;
+  /** What it may use of Slave: found, tell, learn, and `to:` with the id of a connection. */
+  uses: string[];
 }
 
 export interface Config {
@@ -121,7 +158,28 @@ export interface Config {
     keys_read: string;
     keys_ask: string;
   };
-  conduit: { on: boolean; url: string; all: boolean };
+  conduit: { on: boolean; url: string; all: boolean; web: boolean };
+  tools: Extra[];
+}
+
+/** A program that offers tools to the agents (MCP). */
+export interface Extra {
+  id: string;
+  name: string;
+  about: string;
+  command: string;
+  on: boolean;
+  /** Asked before it does what may change something. */
+  ask: boolean;
+  /** Runs outside Slave's lock: Chrome does not start inside it. */
+  unlocked?: boolean;
+  /** About how much of each conversation it takes. */
+  tokens: number;
+}
+
+export interface ExtraOffer {
+  tools: { name: string; about: string; reads: boolean }[];
+  tokens: number;
 }
 
 export interface ConduitState {
@@ -131,7 +189,7 @@ export interface ConduitState {
   problem: string | null;
 }
 
-export interface Part {
+interface Part {
   name: string;
   memory: number;
   /** Percent of one core. */
@@ -153,7 +211,24 @@ export interface Machine {
 export interface Disk {
   total: number;
   free: number;
-  stored: { name: string; size: number }[];
+  /** What the last look through the whole disk found. */
+  looked: { at: number; copies: number; shares: DiskShare[] } | null;
+  /** Bytes found so far, while it looks. */
+  looking: number | null;
+  failed: string | null;
+}
+
+export interface DiskShare {
+  what: 'files' | 'built' | 'caches' | 'docker' | 'models' | 'apps' | 'app_data' | 'shared' | 'swap' | 'macos' | 'unseen';
+  size: number;
+  places: Place[];
+}
+
+export interface Place {
+  name: string;
+  path: string;
+  size: number;
+  parts: Place[];
 }
 
 export interface VoiceState {
@@ -190,8 +265,131 @@ export interface Plan {
   time: string;
   days: number[];
   on: boolean;
+  /** Minutes until it comes again; 0 is once a day. */
+  every: number;
+  until: string;
+  /** A saved team; its lead is the agent then. */
+  team: string;
   last?: string;
+  round?: number;
+  chat?: string;
   error?: string;
+}
+
+export interface Team {
+  id: string;
+  name: string;
+  about: string;
+  /** The agent the user talks to. */
+  lead: string;
+  members: string[];
+}
+
+export interface Watch {
+  id: string;
+  name: string;
+  on: boolean;
+  url: string;
+  connection: string;
+  /** Minutes. */
+  every: number;
+  read: { kind: 'list'; at: string } | { kind: 'number'; at: string } | { kind: 'page' };
+  when:
+    | { kind: 'new' }
+    | { kind: 'words'; words: string[] }
+    | { kind: 'above' | 'below'; limit: number }
+    | { kind: 'moves'; percent: number };
+  tell: boolean;
+  work: { agent: string; team: string; project: string; text: string; gap: number } | null;
+}
+
+export interface Watched {
+  watch: Watch;
+  looked: number;
+  error: string;
+  /** Why the agent could not begin. */
+  problem: string;
+  last: number | null;
+  waiting: number;
+  chat: string;
+}
+
+/** How an address can be followed, with what is there now. */
+export interface Offer {
+  read: Watch['read'];
+  shows: string[];
+}
+
+export interface Saw {
+  id: number;
+  at: number;
+  title: string;
+  body: string;
+  link: string;
+}
+
+export interface Value {
+  name: string;
+  about: string;
+  kind: 'text' | 'number';
+  required: boolean;
+  least: number | null;
+  most: number | null;
+  day: number | null;
+  one_of: string[];
+}
+
+export interface Action {
+  name: string;
+  about: string;
+  method: string;
+  path: string;
+  values: Value[];
+  changes: boolean;
+}
+
+export interface Connection {
+  id: string;
+  name: string;
+  about: string;
+  url: string;
+  header: string;
+  mode: 'read' | 'practice' | 'real';
+  per_day: number;
+  actions: Action[];
+}
+
+/** Something an agent wanted to send. */
+export interface Sent {
+  id: string;
+  at: number;
+  action: string;
+  chat: string;
+  who: string;
+  given: Record<string, unknown>;
+  state: 'practised' | 'asked' | 'refused' | 'sending' | 'unknown' | 'done' | 'failed';
+  answer: string;
+}
+
+export interface Lesson {
+  id: string;
+  agent: string;
+  by: string | null;
+  at: number;
+  why: string;
+  before: string;
+  after: string;
+  state: 'open' | 'taken' | 'back' | 'dropped';
+  tries: { exercise: string; before: Attempt['mark']; after: Attempt['mark'] }[];
+  problem: string;
+  /** Why it cannot be taken over. */
+  verdict: string | null;
+}
+
+export interface Lessons {
+  lessons: Lesson[];
+  testing: string | null;
+  running: Exam['running'];
 }
 
 export interface Exercise {
@@ -275,4 +473,23 @@ export type Notice = { chat: string } & (
   | { type: 'voice' }
   | { type: 'logged' }
   | { type: 'plans' }
+  | { type: 'watched' }
+  | { type: 'studio' }
+  | { type: 'news'; news: { title: string; body: string; chat: string } }
 );
+
+/** Who was asked in a search of the web, and how it went. */
+export interface WebStep {
+  name: string;
+  state: 'answered' | 'failed' | 'resting' | 'spare';
+  found: number;
+  why?: string;
+}
+
+/** A page a search of the web found. */
+export interface WebHit {
+  title: string;
+  url: string;
+  about: string;
+  date?: string;
+}

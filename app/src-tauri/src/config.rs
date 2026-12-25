@@ -10,7 +10,7 @@ pub struct Config {
     #[serde(default = "default_agents")]
     pub agents: Vec<Agent>,
     /// Folders no agent may work in or read.
-    #[serde(default = "default_blocked")]
+    #[serde(default)]
     pub blocked: Vec<String>,
     /// Ports of this machine a local agent may reach besides its model: a test database, say.
     /// "*" is all of them, and then whatever on this machine passes traffic on is a way out.
@@ -22,6 +22,61 @@ pub struct Config {
     pub voice: Voice,
     #[serde(default)]
     pub conduit: Conduit,
+    /// Tools the user added for the agents.
+    #[serde(default)]
+    pub tools: Vec<Extra>,
+}
+
+/// A program that offers tools to agents (MCP).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Extra {
+    pub id: String,
+    pub name: String,
+    pub about: String,
+    /// How it is started; `{project}` is the chat's folder.
+    pub command: String,
+    pub on: bool,
+    /// The user is asked before it does what may change something: also when nothing is said.
+    #[serde(default = "yes")]
+    pub ask: bool,
+    /// It runs outside Slave's lock and can read closed folders: Chrome has a lock of its own and
+    /// does not start in another.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unlocked: bool,
+    /// What it takes of each conversation, as it was last seen.
+    pub tokens: usize,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Extra {
+    /// The ready-made browser always; one that was kept before this was a setting does not say so.
+    pub fn own_lock(&self) -> bool {
+        self.unlocked || self.id == "browser"
+    }
+
+    pub fn checked(mut self) -> Result<Self, String> {
+        for text in [&mut self.id, &mut self.name, &mut self.about, &mut self.command] {
+            *text = text.trim().to_owned();
+        }
+        if self.name.is_empty() {
+            return Err("a tool needs a name".into());
+        }
+        if shlex::split(&self.command).is_none_or(|parts| parts.is_empty()) {
+            return Err(format!("{}: its command is empty or has an open quote", self.name));
+        }
+        // agents know it by this
+        if self.id.is_empty() {
+            self.id = uuid::Uuid::new_v4().simple().to_string()[..8].to_owned();
+        }
+        if !self.id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()) {
+            return Err(format!("{}: its id takes small letters and digits", self.name));
+        }
+        Ok(self)
+    }
 }
 
 /// The user's notes, tasks and tools, in an app of its own on this Mac.
@@ -32,11 +87,13 @@ pub struct Conduit {
     pub url: String,
     /// All its tools, and not only notes, tasks and skills.
     pub all: bool,
+    /// The local model may look things up on the web through it, outside offline folders.
+    pub web: bool,
 }
 
 impl Default for Conduit {
     fn default() -> Self {
-        Self { on: false, url: "http://localhost:7788/mcp".into(), all: false }
+        Self { on: false, url: "http://localhost:7788/mcp".into(), all: false, web: true }
     }
 }
 
@@ -84,7 +141,7 @@ impl Default for Voice {
     fn default() -> Self {
         Self {
             model: "mlx-community/Qwen3-ASR-1.7B-8bit".into(),
-            words: "Slave, Conduit, Tropis, Claude, Codex, Qwen, commit, push, pull request, \
+            words: "Slave, Conduit, Claude, Codex, Qwen, commit, push, pull request, \
                     review, runtime"
                 .into(),
             reader: "Tingting".into(),
@@ -137,20 +194,36 @@ pub struct Agent {
     pub id: String,
     pub name: String,
     pub kind: AgentKind,
-    /// The program to start: a name found on PATH, or a full path.
+    /// The program to start: a name found on PATH, or a full path. None for a service.
+    #[serde(default)]
     pub program: String,
     /// What it is good for and what it costs: a lead picks its helpers by this.
     #[serde(default)]
     pub about: String,
     #[serde(default)]
     pub model: Option<String>,
-    /// Local only: the most tokens a conversation may take. More needs more memory.
+    /// Of a service: where it is.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub address: String,
+    /// Of a service: its model takes pictures. Of a local model Slave sees it by itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sees: bool,
+    /// Slave's own only: the most tokens a conversation may take. More needs more memory.
     #[serde(default = "default_context")]
     pub context: u64,
     /// Local only: think before each step. Better, and several times slower.
     #[serde(default)]
     pub thinking: bool,
+    /// Who it is and how it works, in every chat: two agents of one model are told apart by it.
+    #[serde(default)]
+    pub role: String,
+    /// What it may use besides its own tools: names of `runtime::hands`.
+    #[serde(default)]
+    pub uses: Vec<String>,
 }
+
+/// It goes along with every step of the agent, so its length is paid for each time.
+pub const MOST_ROLE: usize = 12_000;
 
 fn default_context() -> u64 {
     32_768
@@ -163,6 +236,16 @@ pub enum AgentKind {
     CodexAppServer,
     /// Slave's own agent with a model on this machine, kept off the network.
     Local,
+    /// Slave's own agent with a model that someone else runs, at an address that speaks as
+    /// OpenAI's does: Gemini, OpenRouter, Ollama and most others.
+    Service,
+}
+
+impl AgentKind {
+    /// Slave's own agent: its conversation is a file here, and it has no network of its own.
+    pub fn own(self) -> bool {
+        matches!(self, Self::Local | Self::Service)
+    }
 }
 
 fn agent(
@@ -180,8 +263,12 @@ fn agent(
         program: program.into(),
         about: about.into(),
         model: model.map(Into::into),
+        address: String::new(),
         context: default_context(),
         thinking: false,
+        role: String::new(),
+        uses: vec![],
+        sees: false,
     }
 }
 
@@ -213,7 +300,7 @@ fn default_agents() -> Vec<Agent> {
         ),
         agent(
             "qwen",
-            "Qwen 3.6 (offline)",
+            "Qwen 3.6 (this Mac)",
             AgentKind::Local,
             "mlx_lm.server",
             Some("mlx-community/Qwen3.6-35B-A3B-4bit"),
@@ -222,20 +309,16 @@ fn default_agents() -> Vec<Agent> {
     ]
 }
 
-/// The company's repositories: closed until it is decided which agents may read them.
-fn default_blocked() -> Vec<String> {
-    vec!["~/Desktop/claude_code".into()]
-}
-
 impl Default for Config {
     fn default() -> Self {
         Self {
             agents: default_agents(),
-            blocked: default_blocked(),
+            blocked: vec![],
             local_ports: vec![],
             limits: Limits::default(),
             voice: Voice::default(),
             conduit: Conduit::default(),
+            tools: vec![],
         }
     }
 }
@@ -260,22 +343,42 @@ impl Config {
     }
 
     /// As the user set them in the window; what is there already is not looked at again.
+    /// Those that are on, as an agent has them.
+    pub fn tools_in_use(&self) -> Vec<(&str, &str, bool, bool)> {
+        let on = self.tools.iter().filter(|t| t.on);
+        on.map(|t| (t.id.as_str(), t.command.as_str(), t.ask, t.unlocked)).collect()
+    }
+
+    pub fn tools_on(&self) -> Vec<String> {
+        self.tools.iter().filter(|t| t.on).map(|t| t.id.clone()).collect()
+    }
+
     pub fn checked(mut self, old: &Self) -> Result<Self, String> {
         for at in 0..self.agents.len() {
             let mut agent = self.agents[at].clone();
-            for text in [&mut agent.name, &mut agent.program, &mut agent.about] {
+            for text in [&mut agent.name, &mut agent.program, &mut agent.about, &mut agent.role] {
                 *text = text.trim().to_owned();
             }
             agent.model = agent.model.map(|m| m.trim().to_owned()).filter(|m| !m.is_empty());
             let wrong = |what: &str| Err(format!("{}: {what}", agent.name));
-            if agent.name.is_empty() || agent.program.is_empty() {
+            let program = agent.kind == AgentKind::Service || !agent.program.is_empty();
+            if agent.name.is_empty() || !program {
                 return Err("an agent needs a name and a program".into());
             }
-            if agent.kind == AgentKind::Local && agent.model.is_none() {
-                return wrong("a local agent needs a model");
+            if agent.kind.own() && agent.model.is_none() {
+                return wrong("it needs the name of a model");
+            }
+            if agent.kind == AgentKind::Service {
+                match crate::runtime::relay::address(&agent.address) {
+                    Ok(address) => agent.address = address,
+                    Err(e) => return wrong(&e),
+                }
             }
             if agent.context < 4_096 {
                 return wrong("a context under 4096 tokens is too small to work with");
+            }
+            if agent.role.chars().count() > MOST_ROLE {
+                return wrong(&format!("a role of more than {MOST_ROLE} characters"));
             }
             // a chat's session belongs to the program that made it
             if old.agent(&agent.id).is_some_and(|o| o.kind != agent.kind) {
@@ -298,6 +401,12 @@ impl Config {
         };
         self.limits = self.limits.checked()?;
         self.conduit = self.conduit.checked()?;
+        self.tools = self.tools.into_iter().map(Extra::checked).collect::<Result<_, _>>()?;
+        for (at, tool) in self.tools.iter().enumerate() {
+            if self.tools[..at].iter().any(|t| t.id == tool.id || t.name == tool.name) {
+                return Err(format!("{}: this tool is there twice", tool.name));
+            }
+        }
         self.voice.words = self.voice.words.trim().into();
         self.voice.model = self.voice.model.trim().into();
         if self.voice.model.is_empty() {
@@ -407,6 +516,7 @@ mod tests {
             limits: Limits::default(),
             voice: Voice::default(),
             conduit: Conduit::default(),
+            tools: vec![],
             blocked: vec![dir.path().join("company").display().to_string()],
         };
         let open = |p: &str| config.project(&dir.path().join(p).display().to_string()).is_ok();

@@ -31,8 +31,7 @@ input, textarea { font-size: 16px; }
 .phone .task { flex-basis: 100%; order: 1; }
 .phone .ask button { flex: 1; }
 .phone .diff { max-height: 45dvh; }
-.phone form { display: flex; align-items: flex-end; gap: var(--s-2); padding: var(--s-2) var(--s-3) calc(var(--s-2) + env(safe-area-inset-bottom)); border-top: 1px solid var(--border-soft); }
-.phone form { flex-wrap: wrap; }
+.phone form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--s-2); padding: var(--s-2) var(--s-3) calc(var(--s-2) + env(safe-area-inset-bottom)); border-top: 1px solid var(--border-soft); }
 .phone form .pictures { flex-basis: 100%; padding-top: var(--s-1); }
 .phone textarea { flex: 1; min-width: 0; padding: var(--s-2) var(--s-3); resize: none; background: var(--bg-inset); border: 1px solid var(--border); border-radius: var(--r-md); }
 

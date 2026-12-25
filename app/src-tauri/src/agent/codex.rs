@@ -9,6 +9,8 @@ use serde_json::{Value, json};
 use super::{Adapter, Picture, relative, str_at, tail};
 use crate::diff;
 use crate::runtime::conduit;
+use crate::runtime::extras;
+use crate::runtime::hands;
 use crate::runtime::team::SERVER;
 use crate::types::{Action, Item, ItemKind, Limit, Spent, Step, Tool, ToolStatus, Usage};
 
@@ -25,6 +27,7 @@ const INTERRUPT: u64 = 50;
 
 pub struct Codex {
     model: Option<String>,
+    role: String,
     project: PathBuf,
     resume: Option<String>,
     thread: Option<String>,
@@ -44,6 +47,44 @@ pub struct Codex {
     closed: Vec<PathBuf>,
     /// It does not keep to that, so nothing is sent to it.
     refused: bool,
+}
+
+/// The arguments that leave out the tool servers of the user's own Codex settings: like the hooks
+/// and plugins, they would act outside what Slave asks about.
+pub async fn without_servers(
+    program: &str,
+    path: &std::ffi::OsStr,
+    project: &std::path::Path,
+) -> Result<Vec<String>, String> {
+    let asked = tokio::process::Command::new(program)
+        .args(["mcp", "list", "--json"])
+        .env("PATH", path)
+        .current_dir(project)
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    let said = tokio::time::timeout(std::time::Duration::from_secs(20), asked).await;
+    let said = said.map_err(|_| "Codex did not say which tool servers it has")?;
+    let said = said.map_err(|e| format!("{program}: {e}"))?;
+    let list = serde_json::from_slice(&said.stdout).ok().filter(|_| said.status.success());
+    let unknown = || {
+        let why = String::from_utf8_lossy(&said.stderr);
+        format!("Codex did not say which tool servers it has; is it up to date? {}", why.trim())
+    };
+    servers_off(&list.ok_or_else(unknown)?)
+}
+
+fn servers_off(list: &Value) -> Result<Vec<String>, String> {
+    let list = list.as_array().ok_or("Codex did not say which tool servers it has")?;
+    let names = list.iter().map(|server| str_at(server, "/name"));
+    let off = names.map(|name| {
+        // a setting is named by its path, which a dot would split
+        if name.is_empty() || name.contains(['.', '=', '"']) {
+            return Err(format!("Codex has a tool server Slave cannot turn off: \"{name}\""));
+        }
+        Ok(["-c".to_owned(), format!("mcp_servers.{name}.enabled=false")])
+    });
+    Ok(off.collect::<Result<Vec<_>, _>>()?.into_iter().flatten().collect())
 }
 
 /// The windows of the plan, as Codex reports them.
@@ -68,6 +109,7 @@ pub fn plan_limits(limits: &Value) -> Vec<Limit> {
 impl Codex {
     pub fn new(
         model: Option<String>,
+        role: String,
         project: PathBuf,
         resume: Option<String>,
         exam: bool,
@@ -78,6 +120,7 @@ impl Codex {
             refused: false,
             exam,
             model,
+            role,
             project,
             resume,
             thread: None,
@@ -104,6 +147,9 @@ impl Codex {
         });
         if let Some(model) = &self.model {
             params["model"] = json!(model);
+        }
+        if !self.role.is_empty() {
+            params["developerInstructions"] = json!(self.role);
         }
         let method = match &self.resume {
             Some(id) => {
@@ -176,6 +222,10 @@ impl Codex {
                 let changes: Vec<_> = item["changes"].as_array().into_iter().flatten().collect();
                 let paths: Vec<_> =
                     changes.iter().map(|c| relative(str_at(c, "/path"), &self.project)).collect();
+                let moved = changes.iter().map(|c| str_at(c, "/kind/move_path"));
+                let moved = moved.filter(|to| !to.is_empty()).map(|to| relative(to, &self.project));
+                // where a file goes is written to as well
+                let all: Vec<_> = paths.iter().cloned().chain(moved).collect();
                 let diffs: String = changes
                     .iter()
                     .zip(&paths)
@@ -193,10 +243,16 @@ impl Codex {
                         format!("*** {} {path}{moved}\n{body}\n", str_at(change, "/kind/type"))
                     })
                     .collect();
-                (Action::Edit, paths.join(", "), Some(diffs))
+                (Action::Edit, all.join(", "), Some(diffs))
             }
             // Slave shows its helpers itself
-            "mcpToolCall" if item["server"] == SERVER => return None,
+            "mcpToolCall"
+                if item["server"] == SERVER
+                    || item["server"] == hands::SERVER
+                    || str_at(item, "/server").starts_with(extras::PREFIX) =>
+            {
+                return None;
+            }
             "mcpToolCall" | "dynamicToolCall" | "webSearch" | "collabAgentToolCall" => {
                 let name = match str_at(item, "/tool") {
                     "" => str_at(item, "/type"),
@@ -425,7 +481,8 @@ mod tests {
     use super::*;
 
     fn open() -> Codex {
-        let mut c = Codex::new(None, "/p".into(), None, false, vec!["/secret".into()]);
+        let mut c =
+            Codex::new(None, String::new(), "/p".into(), None, false, vec!["/secret".into()]);
         c.receive(&json!({"id": THREAD, "result": {"thread": {"id": "th"}, "model": "m",
             "activePermissionProfile": {"id": PROFILE}}}));
         c
@@ -445,7 +502,8 @@ mod tests {
 
     #[test]
     fn a_message_written_early_is_sent_once_the_thread_is_open() {
-        let mut c = Codex::new(None, "/p".into(), None, false, vec!["/secret".into()]);
+        let mut c =
+            Codex::new(None, String::new(), "/p".into(), None, false, vec!["/secret".into()]);
 
         let early = c.send("hello", &[]);
         let opened = c.receive(&json!({"id": THREAD, "result": {"thread": {"id": "th"},
@@ -459,7 +517,8 @@ mod tests {
 
     #[test]
     fn a_codex_that_does_not_take_the_lock_gets_no_work() {
-        let mut c = Codex::new(None, "/p".into(), None, false, vec!["/secret".into()]);
+        let mut c =
+            Codex::new(None, String::new(), "/p".into(), None, false, vec!["/secret".into()]);
         let asked = c.receive(&json!({"id": INITIALIZE, "result": {}}));
         let Some(Step::Write(start)) = asked.last() else { panic!("{asked:?}") };
         let profile = &start["params"]["config"]["permissions"][PROFILE];
@@ -486,6 +545,24 @@ mod tests {
         assert_eq!(tool(&asked).diff.as_deref(), Some("*** add new.txt\n+one\n+two\n\n"));
         assert_eq!(refused[0], Step::Write(json!({"id": 0, "result": {"decision": "decline"}})));
         assert_eq!(tool(&done).status, ToolStatus::Denied);
+    }
+
+    #[test]
+    fn where_a_file_is_moved_to_is_part_of_what_is_asked() {
+        let mut c = open();
+        let steps = c.receive(&json!({"method": "item/started", "params": {"threadId": "th", "item":
+            {"type": "fileChange", "id": "i", "status": "inProgress", "changes": [{"path": "/p/a.txt",
+                "kind": {"type": "update", "move_path": "/elsewhere/a.txt"}, "diff": ""}]}}}));
+
+        assert_eq!(tool(&steps).target, "a.txt, /elsewhere/a.txt");
+    }
+
+    #[test]
+    fn the_users_own_tool_servers_are_left_out() {
+        let off = servers_off(&json!([{"name": "github", "enabled": true}])).unwrap();
+        assert_eq!(off, ["-c", "mcp_servers.github.enabled=false"]);
+        assert!(servers_off(&json!([{"name": "a.b"}])).is_err(), "not left in without a word");
+        assert!(servers_off(&json!({"error": "no such option"})).is_err());
     }
 
     #[test]

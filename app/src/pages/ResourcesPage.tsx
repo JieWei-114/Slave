@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import { api } from '../core/bridge';
 import { type By, KINDS, percent, shares, size, sorted } from '../core/size';
-import type { Disk, Group, Machine } from '../core/types';
+import type { Group, Machine } from '../core/types';
 import type { Run } from '../ui/useDraft';
+import { DiskCard } from './DiskCard';
 
 const COLUMNS: Record<By, string> = { name: 'Name', cpu: 'CPU', memory: 'Memory' };
 const EVERY = 3000;
@@ -10,7 +11,6 @@ const EVERY = 3000;
 /** What uses this Mac: every program, the AI ones apart. */
 export function ResourcesPage({ run }: { run: Run }) {
   const [machine, setMachine] = useState<Machine | null>(null);
-  const [disk, setDisk] = useState<Disk | null>(null);
   const [by, setBy] = useState<By>('memory');
   const [turned, setTurned] = useState(false);
   const [kind, setKind] = useState<Group['kind'] | ''>('');
@@ -26,7 +26,6 @@ export function ResourcesPage({ run }: { run: Run }) {
       if (!gone) later = setTimeout(look, EVERY);
     };
     void look();
-    void run(async () => setDisk(await api.disk()));
     return () => {
       gone = true;
       clearTimeout(later);
@@ -153,27 +152,7 @@ export function ResourcesPage({ run }: { run: Run }) {
         </table>
       </section>
 
-      {disk && (
-        <section className="card">
-          <h2>
-            Disk
-            <span className="tabs">
-              <b>{size(disk.free)}</b> free of {size(disk.total)}
-            </span>
-          </h2>
-          <p>What AI keeps on it.</p>
-          <table>
-            <tbody>
-              {disk.stored.map((s) => (
-                <tr key={s.name}>
-                  <td>{s.name}</td>
-                  <td>{size(s.size)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </section>
-      )}
+      <DiskCard run={run} />
     </div>
   );
 }

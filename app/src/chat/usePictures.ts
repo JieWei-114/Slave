@@ -1,4 +1,5 @@
-import { useCallback, useState } from 'react';
+import { dataUrl } from '../core/read';
+import { keep } from './keep';
 
 /** In one message. */
 export const MOST = 20;
@@ -13,18 +14,10 @@ export function fit(width: number, height: number): [number, number] {
   return [Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale))];
 }
 
-const readFile = (file: File) =>
-  new Promise<string>((done, failed) => {
-    const reader = new FileReader();
-    reader.onload = () => done(String(reader.result));
-    reader.onerror = () => failed(reader.error);
-    reader.readAsDataURL(file);
-  });
-
 /** Drawn anew: not larger than needed, and without what a camera writes into it, such as the place. */
 async function draw(file: File, largest: number): Promise<string> {
   const image = new Image();
-  image.src = await readFile(file);
+  image.src = await dataUrl(file);
   try {
     await image.decode();
   } catch {
@@ -47,30 +40,35 @@ async function draw(file: File, largest: number): Promise<string> {
   throw 'This picture is too large';
 }
 
+const NONE: string[] = [];
+const kept = keep(NONE);
+const drawing = keep(0);
+
 /** The pictures of a message being written. */
-export function usePictures(sees: boolean, onError: (error: string) => void) {
-  const [pictures, setPictures] = useState<string[]>([]);
-  const add = useCallback(
-    async (files: Iterable<File>) => {
-      const chosen = [...files].filter((file) => file.type.startsWith('image/'));
-      if (!chosen.length) return;
-      if (!sees) return onError('This agent cannot see pictures. Pick Claude or Codex below.');
-      try {
-        const room = MOST - pictures.length;
-        const left = ALL - pictures.reduce((sum, url) => sum + url.length, 0);
-        const taken = chosen.slice(0, room);
-        // one after the other: twenty photos at once are gigabytes of memory
-        for (const file of taken) {
-          const url = await draw(file, Math.min(LARGEST, left / taken.length));
-          setPictures((old) => [...old, url].slice(0, MOST));
-        }
-        if (chosen.length > room) onError(`At most ${MOST} pictures in a message`);
-      } catch (e) {
-        onError(String(e));
+export function usePictures(chat: string, onError: (error: string) => void) {
+  const pictures = kept.use(chat);
+  const ready = drawing.use(chat) === 0;
+  const add = async (chosen: File[]) => {
+    if (!chosen.length) return;
+    drawing.set(chat, (n) => n + 1);
+    try {
+      const room = MOST - pictures.length;
+      const left = ALL - pictures.reduce((sum, url) => sum + url.length, 0);
+      const taken = chosen.slice(0, room);
+      // one after the other: twenty photos at once are gigabytes of memory
+      for (const file of taken) {
+        const url = await draw(file, Math.min(LARGEST, left / taken.length));
+        kept.set(chat, (old) => [...old, url].slice(0, MOST));
       }
-    },
-    [sees, onError, pictures],
-  );
-  const remove = (at: number) => setPictures((old) => old.filter((_, n) => n !== at));
-  return { pictures, add, remove, clear: () => setPictures([]) };
+      if (chosen.length > room) onError(`At most ${MOST} pictures in a message`);
+    } catch (e) {
+      onError(String(e));
+    } finally {
+      drawing.set(chat, (n) => n - 1);
+    }
+  };
+  const remove = (at: number) => kept.set(chat, (old) => old.filter((_, n) => n !== at));
+  /** These went with a message. */
+  const sent = (these: string[]) => kept.set(chat, (old) => old.filter((p) => !these.includes(p)));
+  return { pictures, add, remove, sent, ready };
 }

@@ -1,16 +1,28 @@
 //! Runs the agents: one process per chat that is in use, started when the user writes and ended
 //! after a while of silence (the agent keeps the conversation, so it resumes where it was).
 
+mod ask;
 pub mod conduit;
+mod connect;
+pub use connect::UNKNOWN;
 mod copy;
 pub mod desk;
+pub mod disk;
 pub mod exam;
+pub mod extras;
+pub mod eyes;
+pub mod files;
+pub mod hands;
+mod look;
 pub mod machine;
 pub mod phone;
 pub mod pictures;
 mod plan;
 pub mod push;
+pub mod relay;
+pub mod studio;
 mod talk;
+pub mod teach;
 pub mod team;
 pub mod voice;
 
@@ -28,12 +40,15 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{OnceCell, Semaphore, mpsc, oneshot};
 use tokio::time::Instant;
 
-use crate::agent::{self, Adapter};
+use crate::agent::{self, Adapter, codex};
 use crate::config::{Agent, AgentKind, Config};
+use crate::local::LOST;
 use crate::local::Options;
 use crate::model::{self, Server, Servers};
-use crate::store::{Chat, Store};
-use crate::types::{Action, Change, Item, ItemKind, Spent, Step, Tool, ToolStatus, Usage};
+use crate::store::{Chat, Place, Store};
+use crate::types::{
+    Action, Change, ChatFile, Item, ItemKind, Spent, Step, Tool, ToolStatus, Usage,
+};
 use crate::{handover, lock as offline_lock};
 
 /// What the interface is told, as it happens.
@@ -46,6 +61,8 @@ pub struct Notice {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+// one at a time, and most are the large one
+#[allow(clippy::large_enum_variant)]
 pub enum Event {
     Item {
         item: Item,
@@ -78,6 +95,14 @@ pub enum Event {
     Logged,
     /// The plans were asked how much of them is used.
     Plans,
+    /// The model studio moved on.
+    Studio,
+    /// A watch was looked at.
+    Watched,
+    /// Something the user is to know now.
+    News {
+        news: push::News,
+    },
 }
 
 type Sink = Box<dyn Fn(Notice) + Send + Sync>;
@@ -97,9 +122,35 @@ impl Default for Timing {
 }
 
 enum Order {
-    Send { text: String, look: bool, pictures: Vec<agent::Picture> },
-    Decide { approval: String, allow: bool, remember: bool },
+    Send {
+        text: String,
+        look: bool,
+        pictures: Vec<agent::Picture>,
+        first: First,
+    },
+    Decide {
+        approval: String,
+        allow: bool,
+        remember: bool,
+    },
+    /// What came of a local agent's use of Conduit.
+    Conduit {
+        id: String,
+        found: Result<String, String>,
+    },
     Stop,
+}
+
+/// A message as it was given, to begin anew with when the agent's conversation is gone.
+struct First {
+    told: String,
+    shown: bool,
+}
+
+struct Again {
+    worker: Arc<()>,
+    /// The chat shows this message already, as its last one.
+    shown: bool,
 }
 
 /// One message to an agent.
@@ -109,10 +160,40 @@ struct Ask<'a> {
     told: &'a str,
     /// New ones, as data URLs.
     pictures: &'a [String],
+    files: &'a [ChatFile],
     /// The agent may not change files, whatever it asks.
     look: bool,
     /// The discussion this ends.
     talk: Option<u64>,
+    /// Begun by this worker, whose agent lost its conversation.
+    again: Option<Again>,
+}
+
+/// Programs Slave runs beside its agents. They end with it.
+#[derive(Clone, Default)]
+pub struct Programs(Arc<Mutex<HashSet<i32>>>);
+
+/// One of them, which leads a process group: what it leaves behind ends with this.
+struct Held(Programs, Option<i32>);
+
+impl Programs {
+    fn hold(&self, child: &Child) -> Held {
+        let pid = child.id().and_then(|id| i32::try_from(id).ok());
+        lock(&self.0).extend(pid);
+        Held(self.clone(), pid)
+    }
+
+    fn end(&self) {
+        lock(&self.0).drain().for_each(|pid| end(Some(pid)));
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        if let Some(pid) = self.1.filter(|pid| lock(&self.0.0).remove(pid)) {
+            end(Some(pid));
+        }
+    }
 }
 
 struct Live {
@@ -122,15 +203,22 @@ struct Live {
     running: bool,
     /// Counts the user's messages: work begun for an earlier one is not wanted any more.
     turn: u64,
+    /// The user stopped this turn; the agent takes a moment to end it.
+    stopped: bool,
     /// What the agent's tools prove with whose they are.
     token: String,
     pid: Option<i32>,
+    /// It answers with the model on this Mac.
+    local: bool,
 }
 
 pub struct Runtime {
+    setting_up_eyes: tokio::sync::Mutex<()>,
     config: Mutex<Arc<Config>>,
     store: Mutex<Store>,
     live: Mutex<HashMap<String, Live>>,
+    /// By chat: what its agent has said so far of an answer that is not whole.
+    partial: Mutex<HashMap<String, Item>>,
     /// What the user allowed for the rest of a chat. Kept in memory only: a restart asks again.
     allowed: Mutex<HashSet<(String, String)>>,
     path: OnceCell<OsString>,
@@ -146,18 +234,44 @@ pub struct Runtime {
     reviews: Mutex<HashMap<String, oneshot::Sender<Change>>>,
     /// Told when a helper's turn is over; dropped when its chat is deleted.
     ends: Mutex<HashMap<String, oneshot::Sender<()>>>,
+    /// The helpers with a task, begun or still waiting for a place.
+    engaged: Arc<Mutex<HashSet<String>>>,
+    /// The helpers that wait for a colleague's answer.
+    asking: Mutex<HashSet<String>>,
+    asked: Mutex<ask::Asked>,
+    /// By the approval they wait for: what an agent wants to send to a connection.
+    sending: Mutex<HashMap<String, (String, oneshot::Sender<bool>)>>,
+    /// By chat: when its agent sent the user a word.
+    told: Mutex<HashMap<String, Vec<Instant>>>,
+    /// The watches that are being looked at.
+    looking: Mutex<HashSet<String>>,
+    /// Held while the watches and what is kept of them are read and written.
+    watching: Mutex<()>,
+    /// The same for the lessons.
+    teaching: Mutex<()>,
+    /// The lesson that is being tested.
+    testing: Mutex<Option<String>>,
+    /// By chat: the role an agent is tested with, in place of its own.
+    roles: Mutex<HashMap<String, String>>,
+    /// By its key: the number a given file has in Conduit.
+    taken: Mutex<HashMap<String, i64>>,
     exam: Mutex<Option<Arc<exam::Exam>>>,
+    programs: Programs,
     /// Held while the plans are read and written.
     planning: Mutex<()>,
     phone: phone::Phone,
     voice: voice::Voice,
+    studio: studio::Studio,
     plan: plan::Plans,
     push: push::Push,
     machine: machine::Before,
+    look: disk::Look,
     models: Servers,
     /// The local model's port, the same for as long as Slave runs: a lock names it.
     model_port: u16,
     data: PathBuf,
+    /// Held for as long as this Slave uses the data.
+    only: Mutex<Option<std::fs::File>>,
     timing: Timing,
     sink: Sink,
 }
@@ -175,12 +289,15 @@ impl Runtime {
         std::fs::create_dir_all(data).map_err(|e| format!("{}: {e}", data.display()))?;
         // as the agents will know it: they ask for files by their real path
         let data = &data.canonicalize().map_err(|e| format!("{}: {e}", data.display()))?;
+        let only = only_one(data)?;
         let config = Config::load(data)?;
         let runtime = Arc::new(Self {
+            setting_up_eyes: tokio::sync::Mutex::default(),
             places: Arc::new(Semaphore::new(config.limits.helpers_at_once)),
             config: Mutex::new(Arc::new(config)),
             store: Mutex::new(Store::open(&data.join("slave.db"))?),
             live: Mutex::default(),
+            partial: Mutex::default(),
             allowed: Mutex::default(),
             path: OnceCell::new(),
             team: team::Team::default(),
@@ -189,6 +306,19 @@ impl Runtime {
             copies: Mutex::default(),
             reviews: Mutex::default(),
             ends: Mutex::default(),
+            engaged: Arc::default(),
+            asking: Mutex::default(),
+            asked: Mutex::default(),
+            sending: Mutex::default(),
+            told: Mutex::default(),
+            looking: Mutex::default(),
+            watching: Mutex::default(),
+            teaching: Mutex::default(),
+            testing: Mutex::default(),
+            roles: Mutex::default(),
+            taken: Mutex::default(),
+            programs: Programs::default(),
+            only: Mutex::new(Some(only)),
             models: Servers::default(),
             model_port: free_port()?,
             data: data.into(),
@@ -197,17 +327,28 @@ impl Runtime {
             planning: Mutex::default(),
             phone: phone::Phone::default(),
             voice: voice::Voice::default(),
+            studio: studio::Studio::default(),
             plan: plan::Plans::default(),
             push: push::Push::default(),
             machine: machine::Before::default(),
+            look: disk::Look::default(),
             sink,
         });
+        // of messages that were never sent
+        let _ = std::fs::remove_dir_all(runtime.uploads());
         // left by a Slave that was closed in the middle of a turn, or of an exam
         lock(&runtime.store).close_unfinished()?;
+        lock(&runtime.store).close_sends()?;
         runtime.clear_exams(true);
-        let copies = [false, true].map(|offline| runtime.copies_in(offline));
-        // may be many files
-        std::thread::spawn(move || copies.iter().for_each(|c| copy::clear(c)));
+        runtime.close_runs()?;
+        // looked up now, before there are new ones; it may be many files
+        let left: Vec<PathBuf> =
+            [false, true].iter().flat_map(|o| copy::left(&runtime.copies_in(*o))).collect();
+        std::thread::spawn(move || {
+            for home in left {
+                let _ = std::fs::remove_dir_all(home);
+            }
+        });
         Ok(runtime)
     }
 
@@ -218,9 +359,12 @@ impl Runtime {
     pub async fn agents(&self) -> Vec<(Agent, bool)> {
         let path = self.path().await;
         let there = |a: &Agent| {
-            find(&a.program, path).is_some()
-                && (a.kind != AgentKind::Local
-                    || a.model.as_deref().and_then(model::folder).is_some())
+            let model = || a.model.as_deref().and_then(model::folder).is_some();
+            match a.kind {
+                AgentKind::Service => true,
+                AgentKind::Local => find(&a.program, path).is_some() && model(),
+                _ => find(&a.program, path).is_some(),
+            }
         };
         self.config().agents.iter().map(|a| (a.clone(), there(a))).collect()
     }
@@ -252,15 +396,28 @@ impl Runtime {
 
     /// What such an agent may not read, wherever it works: closed folders, for one that needs the
     /// internet the offline ones too, and what Slave itself goes by.
-    fn closed_to(&self, kind: AgentKind) -> Result<Vec<PathBuf>, String> {
+    /// `offline`: it works in an offline folder. Else those are closed to local agents too: what
+    /// they read is in their chat, which another agent may go on with.
+    fn closed_to(&self, kind: AgentKind, offline: bool) -> Result<Vec<PathBuf>, String> {
         let mut closed: Vec<PathBuf> = self.config().closed().collect();
         let own = ["config.json", "slave.db", "slave.db-wal", "slave.db-shm"];
         closed.extend(own.map(|name| self.data.join(name)));
         closed.push(self.pictures());
+        closed.push(self.uploads());
         closed.push(self.conduit_key());
-        if kind != AgentKind::Local {
+        closed.push(self.keys());
+        // it names what is in every folder
+        closed.push(self.disk_file());
+        if !offline {
             closed.extend(lock(&self.store).offline_folders()?.iter().map(PathBuf::from));
+        }
+        if kind != AgentKind::Local {
             closed.push(self.data.join("local"));
+            if kind != AgentKind::Service {
+                closed.push(self.data.join("served"));
+            }
+            // what models learn from may be of an offline folder
+            closed.push(self.data.join("studio"));
         }
         Ok(closed)
     }
@@ -308,19 +465,31 @@ impl Runtime {
         }
     }
 
-    /// Where a local agent keeps a chat as its model sees it.
-    fn history(&self, chat: &str) -> PathBuf {
-        self.data.join("local").join(format!("{chat}.json"))
+    /// Where Slave's own agent keeps a chat as its model sees it. What was said to a local one may
+    /// be of an offline folder, so one that answers from elsewhere has a place of its own.
+    fn history(&self, kind: AgentKind, chat: &str) -> PathBuf {
+        let place = if kind == AgentKind::Service { "served" } else { "local" };
+        self.data.join(place).join(format!("{chat}.json"))
     }
 
     /// A chat, its items, and whether its agent is at work.
     pub fn open(&self, id: &str) -> Result<(Chat, Vec<Item>, bool), String> {
         let running = self.busy(&lock(&self.live), id);
+        let partial = lock(&self.partial).get(id).cloned();
         let store = lock(&self.store);
-        Ok((store.chat(id)?, store.items(id)?, running))
+        let mut items = store.items(id)?;
+        items.extend(partial.filter(|p| items.iter().all(|i| i.id != p.id)));
+        Ok((store.chat(id)?, items, running))
     }
 
-    pub fn delete(&self, id: &str) -> Result<(), String> {
+    pub fn delete(self: &Arc<Self>, id: &str) -> Result<(), String> {
+        self.clear_chat(id)?;
+        self.let_files_go(id);
+        Ok(())
+    }
+
+    /// One that was given no files, too.
+    fn clear_chat(&self, id: &str) -> Result<(), String> {
         self.forget_changes(id);
         let mut all = lock(&self.store).members(id)?;
         all.push(id.into());
@@ -330,11 +499,21 @@ impl Runtime {
             }
             lock(&self.ends).remove(id);
             self.end_talk(id);
-            let _ = std::fs::remove_file(self.history(id));
+            for kind in [AgentKind::Local, AgentKind::Service] {
+                let _ = std::fs::remove_file(self.history(kind, id));
+            }
             let _ = std::fs::remove_dir_all(self.pictures().join(id));
         }
         lock(&self.allowed).retain(|(chat, _)| !all.contains(chat));
         lock(&self.store).delete_chat(id)
+    }
+
+    pub fn rename(&self, id: &str, title: &str) -> Result<(), String> {
+        let title: String = title.split_whitespace().collect::<Vec<_>>().join(" ");
+        if title.is_empty() || title.chars().count() > 120 {
+            return Err("a name has 1 to 120 characters".into());
+        }
+        lock(&self.store).rename(id, &title)
     }
 
     /// Gives the chat to another agent. It is told what was said so far with the next message.
@@ -366,19 +545,36 @@ impl Runtime {
     }
 
     pub fn send(self: &Arc<Self>, id: &str, text: &str) -> Result<(), String> {
-        self.send_with(id, text, &[])
+        self.send_what(id, text, "", &[], &[])
     }
 
-    pub fn send_with(
+    /// With files, which Conduit reads for it.
+    pub async fn send_all(
         self: &Arc<Self>,
         id: &str,
         text: &str,
         pictures: &[String],
+        files: &[i64],
+    ) -> Result<(), String> {
+        let (files, about) = self.with_files(id, text, files, false).await?;
+        self.send_what(id, text, &about, pictures, &files)
+    }
+
+    fn send_what(
+        self: &Arc<Self>,
+        id: &str,
+        text: &str,
+        about: &str,
+        pictures: &[String],
+        files: &[ChatFile],
     ) -> Result<(), String> {
         if lock(&self.store).chat(id)?.parent.is_some() {
             return Err("write to the one it helps".into());
         }
-        self.begin(id, &Ask { shown: Some(text), told: text, pictures, look: false, talk: None })
+        let told = &format!("{about}{text}");
+        let ask =
+            Ask { shown: Some(text), told, pictures, files, look: false, talk: None, again: None };
+        self.begin(id, &ask)
     }
 
     /// Refuses when the agent's plan is used as much as the user allows.
@@ -405,7 +601,7 @@ impl Runtime {
     fn begin(self: &Arc<Self>, id: &str, ask: &Ask) -> Result<(), String> {
         let (told, look) = (ask.told.trim(), ask.look);
         let empty = told.is_empty() || ask.shown.is_some_and(|text| text.trim().is_empty());
-        if empty && ask.pictures.is_empty() {
+        if empty && ask.again.is_none() && ask.pictures.is_empty() && ask.files.is_empty() {
             return Err("nothing to send".into());
         }
         pictures::check(ask.pictures)?;
@@ -413,54 +609,109 @@ impl Runtime {
         // looked at again on every message: the folder or the settings may have changed
         let project = self.config().project(&chat.project)?;
         let mut live = lock(&self.live);
+        if let Some(again) = &ask.again {
+            // deleted, or stopped and gone on with, in the meantime
+            if !live.get(id).is_some_and(|l| l.running && Arc::ptr_eq(&l.worker, &again.worker)) {
+                return Ok(());
+            }
+            live.remove(id);
+        }
         // looked up with `live` held, as set_offline does
-        let agent = self.agent_for(&chat.agent, &chat.project)?;
+        let mut agent = self.agent_for(&chat.agent, &chat.project)?;
+        if let Some(role) = lock(&self.roles).get(id) {
+            agent.role.clone_from(role);
+        }
         if live.get(id).is_some_and(|l| l.running) || (ask.talk.is_none() && self.busy(&live, id)) {
             return Err("the agent is still working".into());
         }
-        let blind = agent.kind == AgentKind::Local;
-        if blind && !ask.pictures.is_empty() {
+        let (own, sees) = (agent.kind.own(), self.sees(&agent));
+        if !sees && !ask.pictures.is_empty() {
             return Err(format!("{} cannot see pictures; pick another agent", agent.name));
+        }
+        let room = Self::room_for_pictures(&agent);
+        if ask.pictures.len() > room {
+            return Err(format!("{} takes {room} pictures at a time", agent.name));
         }
         self.plan_left(&agent)?;
         // stopped or deleted in the meantime
         if ask.talk.is_some() && lock(&self.talks).get(id).copied() != ask.talk {
             return Err("stopped".into());
         }
-        let place = lock(&self.store).place(id, &chat.agent)?;
-        let missed = lock(&self.store).items_after(id, &place)?;
+        let mut place = lock(&self.store).place(id, &chat.agent)?;
+        // a local one's conversation is a file here: without that one it knows nothing. What is
+        // kept of the place is replaced once there is a new one
+        if ask.again.is_some() || (own && !self.history(agent.kind, id).exists()) {
+            place = Place::default();
+        }
+        let mut missed = lock(&self.store).items_after(id, &place)?;
         let mut seen = missed.clone();
+        if ask.again.as_ref().is_some_and(|again| again.shown) {
+            missed.truncate(missed.iter().rposition(|i| i.kind == ItemKind::User).unwrap_or(0));
+        }
+        // before the message is kept: one that is refused must not stand in the chat
+        let eyes = if own {
+            let mut all = lock(&self.store).items(id)?;
+            let mut this = Item::text(String::new(), ItemKind::User, "");
+            this.pictures = ask.pictures.iter().map(|_| String::new()).collect();
+            all.push(this);
+            self.eyes_for(&agent, &all)
+        } else {
+            None
+        };
+        let blind = eyes.is_some() && self.models.sees() == Some(false);
+        // the same model, with another program around it: it is loaded anew, for all
+        if blind && live.iter().any(|(chat, l)| l.local && l.running && chat != id) {
+            return Err("another chat is using the local model without its eyes; send this again when that is done".into());
+        }
         if let Some(text) = ask.shown.map(str::trim) {
             let mut item = Item::text(uuid::Uuid::new_v4().to_string(), ItemKind::User, text);
             item.pictures = self.keep_pictures(id, ask.pictures)?;
-            lock(&self.store).touch(id, &title(text), now())?;
+            item.files = ask.files.to_vec();
+            lock(&self.store).touch(id, &title(text, ask.files), now())?;
             self.show(id, item.clone());
             seen.push(item);
+        }
+
+        if blind {
+            live.retain(|_, l| !l.local);
+            self.models.end();
         }
 
         let copy = lock(&self.copies).get(id).cloned();
         let exam = copy.is_some() || self.is_exam(&chat.project);
         let project = copy.unwrap_or(project);
-        let closed = self.closed_to(agent.kind)?;
+        let closed = self.closed_to(agent.kind, self.offline(&chat.project)?)?;
         // what is said in an offline folder must not reach the others by way of a note
-        let conduit = self.config().conduit.on
+        let hands = !exam && !agent.kind.own() && !self.offline(&chat.project)?;
+        let conduit = hands
+            && self.config().conduit.on
             && self.conduit_key().exists()
-            && chat.parent.is_none()
-            && !exam
-            && agent.kind != AgentKind::Local
-            && !self.offline(&chat.project)?;
+            && chat.parent.is_none();
+        let today = lock(&self.store).now()?.day;
+        let (notes, web) = if agent.kind.own() {
+            (self.notes_open(), self.web_open(&chat.project)?)
+        } else {
+            (false, false)
+        };
         let entry = live.entry(id.into()).or_insert_with(|| {
             let (orders, inbox) = mpsc::unbounded_channel();
             let token = Arc::new(());
             let secret = uuid::Uuid::new_v4().to_string();
             let options = Options {
                 project: project.clone(),
-                history: self.history(id),
+                history: self.history(agent.kind, id),
                 resume: place.session.is_some(),
                 port: self.model_port,
                 name: agent.model.clone().unwrap_or_default(),
                 context: agent.context,
                 thinking: agent.thinking,
+                role: agent.role.clone(),
+                web: !exam && web,
+                notes: !exam && notes,
+                today: today.clone(),
+                service: agent.kind == AgentKind::Service,
+                pass: String::new(),
+                served: String::new(),
             };
             let worker = Worker {
                 token: token.clone(),
@@ -473,8 +724,13 @@ impl Runtime {
                     &closed,
                 ),
                 closed,
+                opened: false,
+                stopping: false,
+                first: None,
                 agent: agent.clone(),
                 server: None,
+                eyes: eyes.clone(),
+                relay: None,
                 resume: place.session,
                 runtime: self.clone(),
                 chat: id.into(),
@@ -483,28 +739,57 @@ impl Runtime {
                 look,
                 exam,
                 secret: secret.clone(),
-                leads: !chat.team.is_empty(),
+                works_with: !exam
+                    && (!chat.team.is_empty()
+                        || self.colleagues(&chat).is_ok_and(|all| !all.is_empty())),
                 conduit,
+                hands: hands && !agent.uses.is_empty(),
+                extras: if hands { self.config().tools_on() } else { vec![] },
             };
             tokio::spawn(worker.run(inbox));
-            Live { worker: token, orders, running: false, turn: 0, token: secret, pid: None }
+            Live {
+                worker: token,
+                orders,
+                running: false,
+                turn: 0,
+                stopped: false,
+                token: secret,
+                pid: None,
+                local: agent.kind == AgentKind::Local,
+            }
         });
         entry.running = true;
         entry.turn += 1;
+        entry.stopped = false;
         self.end_talk(id);
-        let pictures = if blind { vec![] } else { self.pictures_of(id, &seen) };
+        let mut pictures = if sees { self.pictures_of(id, &seen) } else { vec![] };
+        pictures.drain(..pictures.len().saturating_sub(room));
         let text = handover::message(&missed, told);
-        let sent = entry.orders.send(Order::Send { text, look, pictures });
+        let first = First {
+            told: told.into(),
+            shown: ask.shown.is_some() || ask.again.as_ref().is_some_and(|again| again.shown),
+        };
+        let sent = entry.orders.send(Order::Send { text, look, pictures, first });
         drop(live);
         self.tell(id, Event::Running { running: true });
         sent.map_err(|_| "the agent just ended; send it again".into())
     }
 
     pub fn decide(&self, id: &str, approval: &str, allow: bool, remember: bool) {
+        if let Some((_, waiting)) = lock(&self.sending).remove(approval) {
+            let _ = waiting.send(allow);
+            return;
+        }
         self.order(id, Order::Decide { approval: approval.into(), allow, remember });
     }
 
     pub fn stop(&self, id: &str) {
+        // an agent takes a moment to stop: no yes counts any more from here on, and no new call
+        if let Some(live) = lock(&self.live).get_mut(id) {
+            live.stopped = true;
+        }
+        let helpers = self.members(id).unwrap_or_default();
+        lock(&self.sending).retain(|_, (chat, _)| chat != id && !helpers.contains(chat));
         if self.end_talk(id) {
             self.stop_members(id);
             let note = Item::text(uuid::Uuid::new_v4().to_string(), ItemKind::Note, "Stopped");
@@ -520,8 +805,15 @@ impl Runtime {
             end(live.pid);
         }
         self.models.end();
+        self.programs.end();
         self.phone.close();
         self.hush();
+        if let Some(only) = lock(&self.only).take() {
+            use std::os::fd::AsRawFd;
+            // closing it is not enough: a program that is just being started holds a copy
+            // SAFETY: takes a descriptor that is open for as long as `only` lives
+            unsafe { libc::flock(only.as_raw_fd(), libc::LOCK_UN) };
+        }
     }
 
     fn order(&self, id: &str, order: Order) {
@@ -540,6 +832,12 @@ impl Runtime {
     /// Keeps an item and shows it. A failure to keep it is shown too: the user must not believe a
     /// history that is not there.
     fn show(&self, chat: &str, item: Item) {
+        {
+            let mut partial = lock(&self.partial);
+            if partial.get(chat).is_some_and(|p| p.id == item.id) {
+                partial.remove(chat);
+            }
+        }
         let kept = lock(&self.store).put_item(chat, &item);
         if let Err(e) = self.log_step(chat, &item) {
             eprintln!("activity not written: {e}");
@@ -579,9 +877,24 @@ impl Runtime {
 }
 
 /// What a chat is called by its first message.
-fn title(text: &str) -> String {
-    let line = text.lines().next().filter(|line| !line.is_empty()).unwrap_or("Picture");
+fn title(text: &str, files: &[ChatFile]) -> String {
+    let other = files.first().map_or("Picture", |file| &file.name);
+    let line = text.lines().next().filter(|line| !line.is_empty()).unwrap_or(other);
     line.chars().take(60).collect()
+}
+
+/// Two on the same data would undo each other's work. The system lets go of it when Slave ends.
+fn only_one(data: &Path) -> Result<std::fs::File, String> {
+    use std::os::fd::AsRawFd;
+    let path = data.join("lock");
+    let file = std::fs::OpenOptions::new().create(true).append(true).open(&path);
+    let file = file.map_err(|e| format!("{}: {e}", path.display()))?;
+    // SAFETY: takes a descriptor that is open for as long as `file` lives
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        Ok(file)
+    } else {
+        Err("Slave is open already".into())
+    }
 }
 
 fn free_port() -> Result<u16, String> {
@@ -626,7 +939,7 @@ fn scope(tool: &Tool) -> Option<String> {
             });
             inside.then(|| "edit".into())
         }
-        Action::Read | Action::Other => None,
+        Action::Read | Action::Send | Action::Other => None,
     }
 }
 
@@ -634,10 +947,20 @@ struct Worker {
     /// What it may not read.
     closed: Vec<PathBuf>,
     token: Arc<()>,
+    /// Its conversation is open: before that, nothing it says is an answer.
+    opened: bool,
+    /// The user wants it to stop.
+    stopping: bool,
+    /// The first message, until its conversation is open.
+    first: Option<First>,
     adapter: Box<dyn Adapter>,
     agent: Agent,
     /// The local model, there for as long as someone holds it.
     server: Option<Arc<Server>>,
+    /// What shows it pictures, in a chat that has some.
+    eyes: Option<PathBuf>,
+    /// The way to the service that answers for it, open for as long.
+    relay: Option<relay::Relay>,
     resume: Option<String>,
     runtime: Arc<Runtime>,
     chat: String,
@@ -650,10 +973,14 @@ struct Worker {
     exam: bool,
     /// What its tools prove with whose they are.
     secret: String,
-    /// It has a team.
-    leads: bool,
+    /// It has others to give work to, or to ask.
+    works_with: bool,
     /// It has Conduit's tools.
     conduit: bool,
+    /// It has what the user gave this agent to use.
+    hands: bool,
+    /// The ids of the tools the user added.
+    extras: Vec<String>,
 }
 
 /// Ends the process however the worker ends.
@@ -674,25 +1001,58 @@ impl Drop for Process {
 impl Worker {
     async fn run(mut self, mut inbox: mpsc::UnboundedReceiver<Order>) {
         let error = match self.start().await {
-            Ok((process, stdin)) => self.serve(process, stdin, &mut inbox).await,
+            Ok((process, stdin)) => {
+                let error = self.serve(process, stdin, &mut inbox).await;
+                while let Ok(order) = inbox.try_recv() {
+                    self.stopping |= matches!(order, Order::Stop);
+                }
+                // it could not take its conversation up again: agents clear away old ones
+                if error.is_some()
+                    && !self.stopping
+                    && self.resume.is_some()
+                    && let Some(first) = self.first.take()
+                {
+                    return self.begin_anew(&first);
+                }
+                error
+            }
             Err(e) => Some(e),
         };
         let was_running = self.leave().is_some_and(|l| l.running);
         if was_running {
-            self.finish_turn(Some(error.unwrap_or_else(|| "the agent ended".into())));
+            let error = error.unwrap_or_else(|| "the agent ended".into());
+            self.finish_turn((!self.stopping).then_some(error));
+        }
+    }
+
+    /// The same message to a new conversation, with the record of what was said in the chat.
+    fn begin_anew(&mut self, first: &First) {
+        let ask = Ask {
+            shown: None,
+            told: &first.told,
+            pictures: &[],
+            files: &[],
+            look: self.look,
+            talk: None,
+            again: Some(Again { worker: self.token.clone(), shown: first.shown }),
+        };
+        if let Err(e) = self.runtime.begin(&self.chat, &ask) {
+            self.leave();
+            self.finish_turn(Some(e));
         }
     }
 
     /// Slave's own agent, off the network, with the model it talks to already starting.
-    fn locked(&mut self, server: &Path) -> Result<Command, String> {
+    async fn locked(&mut self, server: Option<&Path>) -> Result<Command, String> {
+        let port = match server {
+            Some(server) => self.model_here(server).await?,
+            None => self.model_elsewhere().await?,
+        };
         let runtime = &self.runtime;
-        let model = self.agent.model.as_deref().and_then(model::folder);
-        let model = model.ok_or("the model is not downloaded, or not whole")?;
-        let folder = runtime.data.join("local");
+        let folder = self.runtime.history(self.agent.kind, "");
+        let folder = folder.parent().ok_or("no folder for its conversations")?.to_path_buf();
         std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-        let log = runtime.data.join("model.log");
-        self.server = Some(runtime.models.get(server, &model, runtime.model_port, &log)?);
-        let port = runtime.model_port.to_string();
+        let port = port.to_string();
         let config = runtime.config();
         let ports = config.local_ports.iter().map(String::as_str);
         let mut lock = offline_lock::reaching(ports.chain([port.as_str()]));
@@ -706,31 +1066,91 @@ impl Worker {
         Ok(command)
     }
 
+    /// The port of the relay to the service it answers with.
+    async fn model_elsewhere(&mut self) -> Result<u16, String> {
+        // the settings are a file that anyone may have written
+        let address = relay::address(&self.agent.address)?;
+        let key = self.runtime.agent_key(&self.agent.id);
+        if relay::key_for(&address, &key).is_none() && address.starts_with("https:") {
+            return Err(format!("{} has no key yet (Team, Agents)", self.agent.name));
+        }
+        let relay = relay::Relay::open(&address, key).await?;
+        self.adapter.reach(relay.port, &relay.pass, &self.agent.model.clone().unwrap_or_default());
+        Ok(self.relay.insert(relay).port)
+    }
+
+    /// The port of the model on this Mac, which is started if it is not there.
+    async fn model_here(&mut self, server: &Path) -> Result<u16, String> {
+        let runtime = &self.runtime;
+        let model = self.agent.model.as_deref().and_then(model::folder);
+        let model = model.ok_or("the model is not downloaded, or not whole")?;
+        let log = runtime.data.join("model.log");
+        // what the last one held comes back a moment after its end
+        for _ in 0..20 {
+            if runtime.models.loaded().is_some() || model::room_for(&model).is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        let port = runtime.model_port;
+        let server = runtime.models.get(&model::Wanted {
+            program: server,
+            model: &model,
+            port,
+            log: &log,
+            ours: runtime.made_here(&model),
+            eyes: self.eyes.as_deref(),
+        })?;
+        // the one that sees would load another when it is not told which
+        let served = if server.pass.is_empty() { "".into() } else { model.to_string_lossy() };
+        self.adapter.reach(port, &server.pass, &served);
+        self.server = Some(server);
+        Ok(port)
+    }
+
     async fn start(&mut self) -> Result<(Process, ChildStdin), String> {
         let path = self.runtime.path().await.clone();
-        let program = find(&self.agent.program, &path).ok_or_else(|| {
-            format!("{} is not installed (not found on PATH)", self.agent.program)
-        })?;
-        let mut command = if self.agent.kind == AgentKind::Local {
-            self.locked(&program)?
+        let program = match self.agent.kind {
+            AgentKind::Service => None,
+            _ => Some(find(&self.agent.program, &path).ok_or_else(|| {
+                format!("{} is not installed (not found on PATH)", self.agent.program)
+            })?),
+        };
+        let mut command = if self.agent.kind.own() {
+            self.locked(program.as_deref()).await?
         } else if self.agent.kind == AgentKind::ClaudeCli && !self.exam {
             let mut command = Command::new(offline_lock::PROGRAM);
-            command.arg("-p").arg(offline_lock::open_but(&self.closed)?).arg(program);
+            command
+                .arg("-p")
+                .arg(offline_lock::open_but(&self.closed)?)
+                .arg(program.unwrap_or_default());
             command
         } else {
             // it has a lock of its own, told of the same; one in another is not possible
-            Command::new(program)
+            Command::new(program.unwrap_or_default())
         };
         let mut servers = vec![];
-        if self.leads {
+        if self.works_with {
             servers.push(team::SERVER);
         }
         if self.conduit {
             servers.push(conduit::SERVER);
         }
+        if self.hands {
+            servers.push(hands::SERVER);
+        }
+        let extras: Vec<String> =
+            self.extras.iter().map(|id| format!("{}{id}", extras::PREFIX)).collect();
+        servers.extend(extras.iter().map(String::as_str));
         let tools = self.runtime.tool_args(self.agent.kind, &self.secret, &servers).await?;
+        let others = if self.agent.kind == AgentKind::CodexAppServer {
+            codex::without_servers(&self.agent.program, &path, &self.project).await?
+        } else {
+            vec![]
+        };
         command
             .args(self.adapter.args(self.resume.as_deref()))
+            .args(others)
             .args(tools)
             // they are there from the start, not searched for
             .env("ENABLE_TOOL_SEARCH", "false")
@@ -760,7 +1180,7 @@ impl Worker {
         mut stdin: ChildStdin,
         inbox: &mut mpsc::UnboundedReceiver<Order>,
     ) -> Option<String> {
-        let mut lines = BufReader::new(process.child.stdout.take()?).lines();
+        let mut lines = BufReader::new(process.child.stdout.take()?).split(b'\n');
         let mut stderr = process.child.stderr.take()?;
         let complaints = tokio::spawn(async move {
             let (mut kept, mut buffer) = (Vec::new(), [0; 4096]);
@@ -775,7 +1195,6 @@ impl Worker {
         let timing = self.runtime.timing;
         let mut running = false;
         let mut deadline = Instant::now() + timing.idle;
-        let mut stopping = false;
         let first = self.adapter.start();
         if let Err(e) = self.take(first, &mut stdin, &mut running).await {
             return Some(e);
@@ -784,8 +1203,11 @@ impl Worker {
             let was_running = running;
             let steps = tokio::select! {
                 order = inbox.recv() => match order? {
-                    Order::Send { text, look, pictures } => {
+                    Order::Send { text, look, pictures, first } => {
                         self.look = look;
+                        if !self.opened {
+                            self.first = Some(first);
+                        }
                         running = true;
                         self.adapter.send(&text, &pictures)
                     }
@@ -795,19 +1217,22 @@ impl Worker {
                         }
                         self.adapter.decide(&approval, allow)
                     }
-                    Order::Stop if running && !stopping => {
-                        stopping = true;
+                    Order::Conduit { id, found } => self.adapter.conduit(&id, found),
+                    Order::Stop if running && !self.stopping => {
+                        self.stopping = true;
                         deadline = Instant::now() + timing.stop;
                         self.adapter.interrupt()
                     }
                     Order::Stop => vec![],
                 },
-                line = lines.next_line() => match line {
-                    Ok(Some(line)) => match serde_json::from_str::<Value>(&line) {
+                line = lines.next_segment() => match line {
+                    Ok(Some(line)) => match serde_json::from_slice::<Value>(&line) {
                         Ok(line) => self.adapter.receive(&line),
                         Err(_) => vec![],
                     },
                     _ => {
+                        // it may have closed its output only
+                        end(process.pid);
                         let status = process.child.wait().await.ok();
                         let said = tokio::time::timeout(Duration::from_secs(1), complaints).await;
                         let said = said.ok().and_then(Result::ok).unwrap_or_default();
@@ -815,8 +1240,8 @@ impl Worker {
                         return Some(format!("{} ended ({status}) {said}", self.agent.program).trim().into());
                     }
                 },
-                () = tokio::time::sleep_until(deadline), if stopping || !running => {
-                    if stopping {
+                () = tokio::time::sleep_until(deadline), if self.stopping || !running => {
+                    if self.stopping {
                         // it did not stop by itself
                         drop(process);
                         // first out of the way, so a message sent now starts a new process
@@ -838,7 +1263,7 @@ impl Worker {
                 return Some(e);
             }
             if was_running && !running {
-                stopping = false;
+                self.stopping = false;
                 deadline = Instant::now() + timing.idle;
             }
         }
@@ -885,11 +1310,23 @@ impl Worker {
                     self.runtime.show(&self.chat, item);
                 }
                 Step::Delta { id, text } => {
+                    {
+                        let mut partial = lock(&self.runtime.partial);
+                        match partial.get_mut(&self.chat).filter(|p| p.id == id) {
+                            Some(item) => item.text.push_str(&text),
+                            None => {
+                                let item = Item::text(id.clone(), ItemKind::Text, &text);
+                                partial.insert(self.chat.clone(), item);
+                            }
+                        }
+                    }
                     self.runtime.tell(&self.chat, Event::Delta { id, text });
                 }
                 Step::Session(id) => {
                     // without it the next message would start a new conversation unnoticed
                     lock(&self.runtime.store).set_session(&self.chat, &self.agent.id, &id)?;
+                    self.opened = true;
+                    self.first = None;
                 }
                 // the last words of an agent that was replaced are not the new one's
                 Step::Usage(_) if !self.in_charge() => {}
@@ -911,6 +1348,33 @@ impl Worker {
                     }
                 }
                 Step::Status(text) => self.runtime.tell(&self.chat, Event::Status { text }),
+                Step::Conduit { id, name, args } => {
+                    let (runtime, chat, worker) =
+                        (self.runtime.clone(), self.chat.clone(), self.token.clone());
+                    tokio::spawn(async move {
+                        let found = runtime.use_conduit(&chat, &name, &args).await;
+                        // not to the agent that came after this one
+                        if let Some(live) = lock(&runtime.live)
+                            .get(&chat)
+                            .filter(|live| Arc::ptr_eq(&live.worker, &worker))
+                        {
+                            let _ = live.orders.send(Order::Conduit { id, found });
+                        }
+                    });
+                }
+                // no conversation came of it: the next message begins with a new process
+                Step::TurnEnd { error: Some(error) } if !self.opened => return Err(error),
+                // out of memory, it still says it is well, and never answers again
+                Step::TurnEnd { error: Some(error) } if error.starts_with(LOST) => {
+                    if let Some(server) = &self.server {
+                        server.end();
+                        return Err(format!(
+                            "{error}. Most likely the memory was full. It starts anew with your next message; closing Chrome or Docker first helps."
+                        ));
+                    }
+                    *running = false;
+                    self.finish_turn(Some(error));
+                }
                 Step::TurnEnd { error } => {
                     *running = false;
                     // a failure here only means it is told again what it already knows
@@ -936,7 +1400,7 @@ impl Worker {
         match tool.action {
             Action::Edit => scope(tool).is_some() && self.lands_inside(&tool.target),
             Action::Run => self.agent.kind != AgentKind::ClaudeCli,
-            Action::Read | Action::Other => false,
+            Action::Read | Action::Send | Action::Other => false,
         }
     }
 
@@ -957,6 +1421,9 @@ impl Worker {
         if self.exam {
             return Some(approval);
         }
+        if tool.action == Action::Edit && !self.lands_inside(&tool.target) {
+            return None;
+        }
         let key = (self.chat.clone(), scope(tool)?);
         lock(&self.runtime.allowed).contains(&key).then_some(approval)
     }
@@ -973,6 +1440,7 @@ impl Worker {
     }
 
     fn finish_turn(&mut self, error: Option<String>) {
+        lock(&self.runtime.partial).remove(&self.chat);
         for (_, mut item) in std::mem::take(&mut self.open) {
             if item.close_unfinished() {
                 self.runtime.show(&self.chat, item);

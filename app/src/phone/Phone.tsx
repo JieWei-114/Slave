@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { folderName, tightest, until, usedNow } from '../core/state';
+import { folderName, named, tightest, until, usedNow } from '../core/state';
 import { useView } from '../core/useView';
 import { ToolCard } from '../chat/ToolCard';
 import type { Agent, AtWork, Chat, Command, Notice, Overview } from '../core/types';
@@ -133,6 +133,10 @@ export function Phone() {
       source = new EventSource('/api/notices');
       source.onopen = () => {
         setAway(false);
+        void run(async () => {
+          setAgents(await api.agents());
+          setCommands(await api.commands());
+        });
         void run(look);
         if (wanted.current) void run(() => open(wanted.current));
       };
@@ -154,10 +158,6 @@ export function Phone() {
     connect();
     const back = () => document.visibilityState === 'visible' && connect();
     document.addEventListener('visibilitychange', back);
-    void run(async () => {
-      setAgents(await api.agents());
-      setCommands(await api.commands());
-    });
     return () => {
       document.removeEventListener('visibilitychange', back);
       clearTimeout(later);
@@ -191,7 +191,7 @@ export function Phone() {
     return (
       <ChatPage
         key={view.chat.id}
-        view={view}
+        view={named(view, desk?.chats)}
         agents={agents}
         commands={commands}
         banner={banner}
@@ -203,7 +203,7 @@ export function Phone() {
         onDecide={decide}
         onStop={() => run(() => api.stop(view.chat.id))}
         onError={setError}
-        onSend={(text, discuss, pictures) => run(() => (discuss ? api.discuss : api.send)(view.chat.id, text, pictures))}
+        onSend={(text, discuss, pictures, files) => run(() => (discuss ? api.discuss : api.send)(view.chat.id, text, pictures, files))}
         onSettle={async (item, take) => {
           await run(() => api.settle(view.chat.id, item, take));
         }}

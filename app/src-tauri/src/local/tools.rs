@@ -20,14 +20,14 @@ const MAX_LINES: usize = 400;
 const MAX_TOLD: usize = 16_000;
 const COMMAND_TIME: Duration = Duration::from_secs(600);
 
-pub fn definitions() -> Value {
+pub fn definitions(web: bool, notes: bool) -> Value {
     let tool = |name: &str, what: &str, fields: Value, required: &[&str]| {
         json!({ "type": "function", "function": { "name": name, "description": what,
             "parameters": { "type": "object", "properties": fields, "required": required } } })
     };
     let text = |what: &str| json!({ "type": "string", "description": what });
     let path = text("Path, relative to the project");
-    json!([
+    let mut all = json!([
         tool(
             "list_files",
             "List the project's files (ignored ones left out).",
@@ -65,7 +65,39 @@ pub fn definitions() -> Value {
             json!({ "command": text("The command") }),
             &["command"]
         ),
-    ])
+    ]);
+    if let (true, Some(all)) = (notes, all.as_array_mut()) {
+        all.push(tool(
+            "note_list",
+            "Find what the user wrote down in Conduit: knowledge, lessons, decisions, open questions. Gives numbers and titles; read one with get.",
+            json!({ "q": text("One or two key words; try others when nothing comes") }),
+            &["q"],
+        ));
+        all.push(tool(
+            "get",
+            "Read a note or a task of the user by its number.",
+            json!({ "id": text("As N12 or T34") }),
+            &["id"],
+        ));
+    }
+    if let (true, Some(all)) = (web, all.as_array_mut()) {
+        let list = |what: &str| json!({ "type": "array", "items": { "type": "string" }, "description": what });
+        all.push(tool(
+            "web_search",
+            "Search the web, in several places at once. Gives titles, addresses and a line about each; that line is no evidence, open the page.",
+            json!({ "queries": list("1 to 4 searches of a few key words each, put differently"),
+                    "places": list("Any of: web, news, wikipedia, papers, code, questions, talk. Left out: web and wikipedia"),
+                    "recent": text("Only what is new: day, week, month or year") }),
+            &["queries"],
+        ));
+        all.push(tool(
+            "web_read",
+            "Read a page or a PDF that a search or another page named: the parts that bear on `q`.",
+            json!({ "url": text("Its address"), "q": text("What you want to know from it") }),
+            &["url", "q"],
+        ));
+    }
+    all
 }
 
 struct Place {

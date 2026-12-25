@@ -1,5 +1,6 @@
+import { Away } from '../core/away';
 import type { View } from '../core/state';
-import type { Agent, AtWork, Chat, Command, Overview } from '../core/types';
+import type { Agent, AtWork, Chat, Command, Given, Overview } from '../core/types';
 
 /** The Mac does not know this phone, or not any more. */
 export class NotPaired extends Error {}
@@ -13,12 +14,13 @@ async function post<T>(path: string, args: Record<string, unknown>): Promise<T> 
       body: JSON.stringify(args),
     });
   } catch {
-    throw new Error('Your Mac cannot be reached. Is it awake, and Tailscale on?');
+    throw new Away('Your Mac cannot be reached. Is it awake, and Tailscale on?');
   }
   if (response.status === 401) throw new NotPaired();
   if (!response.ok) {
     // from what stands between, when Slave itself is not there
-    throw new Error(response.status >= 500 ? 'Slave is not open on your Mac.' : await response.text());
+    if (response.status >= 500) throw new Away('Slave is not open on your Mac.');
+    throw new Error(await response.text());
   }
   return response.json();
 }
@@ -34,8 +36,12 @@ export const api = {
   commands: () => call<Command[]>('commands'),
   open: (id: string) => call<View>('open', { id }),
   create: (project: string, agent: string) => call<Chat>('create', { project, agent }),
-  send: (id: string, text: string, pictures: string[]) => call<null>('send', { id, text, pictures }),
-  discuss: (id: string, text: string, pictures: string[]) => call<null>('discuss', { id, text, pictures }),
+  send: (id: string, text: string, pictures: string[], files: number[]) => call<null>('send', { id, text, pictures, files }),
+  discuss: (id: string, text: string, pictures: string[], files: number[]) => call<null>('discuss', { id, text, pictures, files }),
+  filePart: (key: string, data: string, at: number) => call<null>('file_part', { key, data, at }),
+  fileState: (id: string, key: string, name: string, file?: number) => call<Given>('file_state', { id, key, name, file }),
+  fileDrop: (id: string, key: string, file?: number) => call<null>('file_drop', { id, key, file }),
+  fileKeep: (id: string, item: string, file: number) => call<null>('file_keep', { id, item, file }),
   picture: (id: string, name: string) => call<string>('picture', { id, name }),
   settle: (id: string, item: string, take: boolean) => call<null>('settle', { id, item, take }),
   decide: (id: string, approval: string, allow: boolean) => call<null>('decide', { id, approval, allow }),

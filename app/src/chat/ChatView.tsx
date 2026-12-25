@@ -1,16 +1,18 @@
-import { useCallback, useLayoutEffect, useRef } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { WebPanel, webOpen } from './WebPanel';
 import { Answer } from './Answer';
-import { Composer } from './Composer';
+import { Composer, type How, type Other } from './Composer';
 import { api } from '../core/bridge';
 import { MemberCard } from './MemberCard';
 import { Popover } from '../ui/Popover';
 import { ReadButton } from '../voice/ReadButton';
 import { Pictures } from './Pictures';
+import { Files } from './Files';
 import { SpentLine } from './SpentLine';
-import { ACCESS, type View, add, folderName, grouped, summary, tokens, waits } from '../core/state';
+import { ACCESS, type View, add, drawnFrom, folderName, grouped, summary, tokens, waits } from '../core/state';
 import { ToolCard } from './ToolCard';
 import type { Page } from '../Sidebar';
-import type { Agent, Chat, Command, Item, Rule } from '../core/types';
+import type { Agent, Chat, Command, Item, Rule, Team } from '../core/types';
 
 interface Props {
   view: View;
@@ -19,15 +21,23 @@ interface Props {
   commands: Command[];
   /** An item to show. */
   target: string;
+  /** Counts what was clicked: the same place is gone to again. */
+  click: number;
   onNew: () => void;
   onPage: (page: Page) => void;
+  onRename: (title: string) => void;
   onAgent: (agent: string) => void;
-  /** `discuss`: the helpers answer and argue first. */
-  onSend: (text: string, discuss: boolean, pictures: string[]) => Promise<boolean>;
+  onSend: (text: string, how: How, pictures: string[], files: number[]) => Promise<boolean>;
   onTeam: (team: string[]) => void;
+  teams: Team[];
+  /** This team works here from now on. */
+  onSaved: (team: Team) => void;
   /** The steps of a helper that is done are wanted. */
   onSettle: (item: string, take: boolean) => Promise<void>;
   onMember: (chat: string) => void;
+  onVisit: (chat: string) => void;
+  /** All chats of the user. */
+  chats: Chat[];
   onDecide: (chat: string, approval: string, allow: boolean, remember: boolean) => void;
   onStop: () => void;
   onError: (error: string) => void;
@@ -87,12 +97,14 @@ function Details({ view }: { view: View }) {
   );
 }
 
-function TeamPicker({ chat, agents, rules, offline, disabled, onTeam, onPage }: {
+function TeamPicker({ chat, agents, rules, teams, offline, disabled, onTeam, onSaved, onPage }: {
   chat: Chat;
   agents: Agent[];
   rules: Rule[];
+  teams: Team[];
   offline: boolean;
   disabled: boolean;
+  onSaved: (team: Team) => void;
   onTeam: (team: string[]) => void;
   onPage: (page: Page) => void;
 }) {
@@ -127,14 +139,61 @@ function TeamPicker({ chat, agents, rules, offline, disabled, onTeam, onPage }: 
         <button disabled={disabled || !all.length} onClick={() => onTeam(all)}>
           Everyone in "Who does what"
         </button>
-        <button onClick={() => onPage('rules')}>Decide who does what</button>
+        {!offline &&
+          teams.map((team) => (
+            <button key={team.id} title={team.about} disabled={disabled} onClick={() => onSaved(team)}>
+              Team {team.name}
+            </button>
+          ))}
+        <button onClick={() => onPage('teams')}>Put teams together</button>
     </Popover>
   );
 }
 
+/** The chat's name; press it to give another. */
+function Title({ title, onRename }: { title: string; onRename: (title: string) => void }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const done = (keep: boolean) => {
+    if (keep && draft?.trim() && draft.trim() !== title) onRename(draft);
+    setDraft(null);
+  };
+  if (draft === null)
+    return (
+      <h1 title={title}>
+        {title ? (
+          <button className="ghost" title="Rename this chat" onClick={() => setDraft(title)}>
+            {title}
+          </button>
+        ) : (
+          'New chat'
+        )}
+      </h1>
+    );
+  return (
+    <input
+      className="rename"
+      aria-label="Name of this chat"
+      autoFocus
+      maxLength={120}
+      value={draft}
+      onFocus={(e) => e.target.select()}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={() => done(true)}
+      onKeyDown={(e) => {
+        if (e.nativeEvent.isComposing) return;
+        if (e.key === 'Enter') done(true);
+        if (e.key === 'Escape') done(false);
+      }}
+    />
+  );
+}
+
+/** So many items are drawn at first, and as many more each time the top comes near. */
+const AT_ONCE = 200;
+
 export function ChatView(props: Props) {
-  const { view, agents, rules, commands, target, onAgent, onTeam } = props;
-  const { onSettle, onMember, onSend, onDecide, onStop, onNew, onPage, onError } = props;
+  const { view, agents, rules, commands, target, click, onAgent, onTeam } = props;
+  const { onSettle, onMember, onSend, onDecide, onStop, onNew, onPage, onRename, onError } = props;
   const { chat, items, running, access, status } = view;
   const offline = access === 'local';
   const agent = agents.find((a) => a.id === chat.agent);
@@ -142,6 +201,26 @@ export function ChatView(props: Props) {
   const list = useRef<HTMLDivElement>(null);
   const atEnd = useRef(true);
   const waiting = waits(view);
+  // a long chat would take a second to draw: its end first, and what is before it as it is scrolled to
+  const [first, setFirst] = useState(() => Math.max(items.length - AT_ONCE, 0));
+  const from = drawnFrom(first, target ? items.findIndex((i) => i.id === target) : first);
+  if (from !== first) setFirst(from);
+  const below = useRef<number | null>(null);
+  const earlier = () => {
+    if (!first || !list.current || below.current !== null) return;
+    below.current = list.current.scrollHeight - list.current.scrollTop;
+    setFirst(Math.max(first - AT_ONCE, 0));
+  };
+  // what is being read stays where it is
+  useLayoutEffect(() => {
+    if (below.current !== null && list.current) list.current.scrollTop = list.current.scrollHeight - below.current;
+    below.current = null;
+  }, [first]);
+  // those of this folder first; one without a title was never written in
+  const others: Other[] = props.chats
+    .filter((c) => !c.parent && c.title && c.id !== chat.id)
+    .sort((a, b) => Number(b.project === chat.project) - Number(a.project === chat.project))
+    .map((c) => ({ id: c.id, title: c.title, about: `${folderName(c.project)} · ${agents.find((a) => a.id === c.agent)?.name ?? c.agent}` }));
 
   // follows the answer, unless the user scrolled up to read
   useLayoutEffect(() => {
@@ -154,7 +233,7 @@ export function ChatView(props: Props) {
     if (!place) return;
     atEnd.current = false;
     place.scrollIntoView({ block: 'center' });
-  }, [target]);
+  }, [target, click]);
 
   const decide = useRef(onDecide);
   decide.current = onDecide;
@@ -171,6 +250,7 @@ export function ChatView(props: Props) {
         answer={item.text}
         thread={view.members[item.member.chat]}
         onOpen={onMember}
+        onVisit={props.onVisit}
         onSettle={(take) => onSettle(item.id, take)}
         onDecide={onDecide}
       />
@@ -179,15 +259,18 @@ export function ChatView(props: Props) {
     ) : (
       <div key={item.id} data-item={item.id} className={`item ${item.kind}${item.id === target ? ' target' : ''}`}>
         <Pictures names={item.pictures} load={(name) => api.picture(chat.id, name)} />
+        <Files files={item.files} onKeep={(file) => api.fileKeep(chat.id, item.id, file).catch((e) => onError(String(e)))} />
         {item.kind === 'text' ? <Answer text={item.text} /> : item.text}
         {item.kind === 'text' && !(running && item === items.at(-1)) && <ReadButton text={item.text} onError={onError} />}
       </div>
     );
 
+  const web = webOpen.use(chat.id);
   return (
+    <div className="beside">
     <div className={`chatview${items.length || running ? '' : ' fresh'}`}>
       <header>
-        <h1 title={chat.title}>{chat.title || 'New chat'}</h1>
+        <Title title={chat.title} onRename={onRename} />
         <button className="ghost folder" title={`${chat.project}. Who may see it: ${ACCESS[access].name}`} onClick={() => onPage('folders')}>
           {folderName(chat.project)}
           {access !== 'all' && <span className={`badge ${access}`}>{ACCESS[access].name}</span>}
@@ -200,9 +283,10 @@ export function ChatView(props: Props) {
         onScroll={(e) => {
           const { scrollTop, scrollHeight, clientHeight } = e.currentTarget;
           atEnd.current = scrollHeight - scrollTop - clientHeight < 40;
+          if (scrollTop < clientHeight) earlier();
         }}
       >
-        {grouped(items).map((row) =>
+        {grouped(first ? items.slice(first) : items).map((row) =>
           Array.isArray(row) ? (
             <details key={row[0]?.id} className="group">
               <summary>{summary(row)}</summary>
@@ -225,9 +309,12 @@ export function ChatView(props: Props) {
               ? access === 'none'
                 ? 'No agent may see this folder. Change it in Settings, Folders.'
                 : 'Only an agent on this Mac may see this folder. Pick one below.'
-              : 'Write a message, or / for commands'
+              : others.length
+                ? 'Write a message, / for commands, @ to ask another chat'
+                : 'Write a message, or / for commands'
         }
         team={chat.team.length > 0}
+        others={others}
         tools={
           <>
             <select
@@ -244,8 +331,8 @@ export function ChatView(props: Props) {
                 </option>
               ))}
             </select>
-            {!agent?.offline && (
-              <TeamPicker chat={chat} agents={agents} rules={rules} offline={offline} disabled={running} onTeam={onTeam} onPage={onPage} />
+            {agent?.leads !== false && (
+              <TeamPicker chat={chat} agents={agents} rules={rules} teams={props.teams} offline={offline} disabled={running} onTeam={onTeam} onSaved={props.onSaved} onPage={onPage} />
             )}
           </>
         }
@@ -256,12 +343,15 @@ export function ChatView(props: Props) {
         onError={onError}
         given={props.given}
         onGiven={props.onGiven}
-        sees={!agent?.offline}
-        onSend={(text, discuss, pictures) => {
+        sees={agent?.sees ?? true}
+        chat={chat.id}
+        onSend={(text, how, pictures, files) => {
           atEnd.current = true;
-          return onSend(text, discuss, pictures);
+          return onSend(text, how, pictures, files);
         }}
       />
+    </div>
+    {web && <WebPanel chat={chat.id} onPage={onPage} />}
     </div>
   );
 }

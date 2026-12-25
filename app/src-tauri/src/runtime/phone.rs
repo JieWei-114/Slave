@@ -14,7 +14,7 @@ use axum::middleware::{self, Next};
 use axum::response::sse::{self, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -57,12 +57,24 @@ struct Open {
     awake: Option<tokio::process::Child>,
 }
 
+impl Open {
+    fn keep_awake(&mut self, on: bool) {
+        if !on {
+            if let Some(mut awake) = self.awake.take() {
+                let _ = awake.start_kill();
+            }
+        } else if self.awake.is_none() {
+            // only while it has power; and never longer than Slave lives
+            let args = ["-s", "-w", &std::process::id().to_string()];
+            self.awake = Command::new("/usr/bin/caffeinate").args(args).spawn().ok();
+        }
+    }
+}
+
 impl Drop for Open {
     fn drop(&mut self) {
         self.task.abort();
-        if let Some(awake) = &mut self.awake {
-            let _ = awake.start_kill();
-        }
+        self.keep_awake(false);
     }
 }
 
@@ -205,6 +217,11 @@ impl Runtime {
 
     pub async fn set_phone(self: &Arc<Self>, on: bool, awake: bool) -> Result<(), String> {
         lock(&self.store).set_setting("phone", &Wanted { on, awake })?;
+        // open already: whoever listens stays
+        if let Some(open) = lock(&self.phone.server).as_mut().filter(|_| on) {
+            open.keep_awake(awake);
+            return Ok(());
+        }
         self.phone.close();
         // those that listen see that it is closed
         self.tell("", Event::Phone);
@@ -217,7 +234,12 @@ impl Runtime {
         Router::new()
             .route("/api/pair", post(pair))
             // pictures
-            .route("/api/call/:name", post(call).layer(DefaultBodyLimit::max(32 << 20)))
+            .route(
+                "/api/call/:name",
+                post(call)
+                    .layer(DefaultBodyLimit::max(32 << 20))
+                    .layer(middleware::from_fn_with_state(self.clone(), only_paired)),
+            )
             .route("/api/notices", get(notices))
             .fallback(get(page))
             .layer(DefaultBodyLimit::max(1 << 20))
@@ -227,7 +249,15 @@ impl Runtime {
 
     /// Opens it on this machine's own address, and gives the port (`0` picks a free one).
     pub async fn open_port(self: &Arc<Self>, port: u16, awake: bool) -> Result<u16, String> {
-        let bound = TcpListener::bind(("127.0.0.1", port)).await;
+        let mut bound = TcpListener::bind(("127.0.0.1", port)).await;
+        for _ in 0..20 {
+            if !bound.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::AddrInUse) {
+                break;
+            }
+            // the one that was just closed lets go of it in a moment
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            bound = TcpListener::bind(("127.0.0.1", port)).await;
+        }
         let bound = bound.and_then(|l| l.local_addr().map(|at| (l, at.port())));
         let (listener, port) = bound.map_err(|e| {
             let error = format!("port {port} cannot be used: {e}");
@@ -238,16 +268,9 @@ impl Runtime {
         let task = tokio::spawn(async move {
             let _ = axum::serve(listener, router).await;
         });
-        let awake = awake
-            .then(|| {
-                Command::new("/usr/bin/caffeinate")
-                    // only while it has power; and never longer than Slave lives
-                    .args(["-s", "-w", &std::process::id().to_string()])
-                    .spawn()
-                    .ok()
-            })
-            .flatten();
-        *lock(&self.phone.server) = Some(Open { port, task: task.abort_handle(), awake });
+        let mut open = Open { port, task: task.abort_handle(), awake: None };
+        open.keep_awake(awake);
+        *lock(&self.phone.server) = Some(open);
         Ok(port)
     }
 
@@ -379,7 +402,8 @@ impl Runtime {
         let project = |id: &str| lock(&self.store).chat(id).map(|chat| chat.project);
         let id = text("id");
         match name {
-            "agents" | "chats" | "open" | "picture" | "commands" | "usage" | "search" | "now" => {}
+            "agents" | "chats" | "open" | "picture" | "commands" | "usage" | "search" | "now"
+            | "file_part" | "file_state" | "file_drop" | "file_keep" => {}
             "send" | "discuss" => {
                 let what = format!("wrote: {}", text("text"));
                 self.log(&phone.name, &id, &project(&id)?, &what, "")?;
@@ -446,6 +470,20 @@ async fn only_while_on(
     }
 }
 
+/// Before anything of what is sent is read.
+async fn only_paired(
+    State(runtime): State<Arc<Runtime>>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let phone = runtime.known(request.headers()).filter(|_| own(request.headers()));
+    let Some(phone) = phone else {
+        return refused(StatusCode::UNAUTHORIZED, "this phone is not paired");
+    };
+    request.extensions_mut().insert(phone);
+    next.run(request).await
+}
+
 #[derive(Deserialize)]
 struct Pair {
     code: String,
@@ -474,13 +512,9 @@ async fn pair(
 async fn call(
     State(runtime): State<Arc<Runtime>>,
     Name(name): Name<String>,
-    headers: HeaderMap,
+    Extension(phone): Extension<Paired>,
     Json(args): Json<Value>,
 ) -> Response {
-    let phone = runtime.known(&headers).filter(|_| own(&headers));
-    let Some(phone) = phone else {
-        return refused(StatusCode::UNAUTHORIZED, "this phone is not paired");
-    };
     match runtime.phone_call(&phone, &name, args).await {
         Ok(answer) => Json(answer).into_response(),
         Err(e) => refused(StatusCode::BAD_REQUEST, &e),

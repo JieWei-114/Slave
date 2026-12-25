@@ -15,6 +15,20 @@ pub struct Item {
     /// Their names; the pictures themselves are files.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pictures: Vec<String>,
+    /// The files themselves are in Conduit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<ChatFile>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatFile {
+    /// Conduit's number of it: 3 is F3 there.
+    pub id: i64,
+    pub name: String,
+    pub pages: i64,
+    /// The user put it into their knowledge.
+    #[serde(default)]
+    pub kept: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,6 +57,12 @@ pub struct Member {
     /// What it does for whom, when that is not simply the lead's task.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
+    /// Word for word what it was told: its task, and what it was given to know.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub given: String,
+    /// Its chat is one of the user's own, not a helper's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub elsewhere: bool,
     /// It may change files.
     pub changes: bool,
     pub status: ToolStatus,
@@ -101,6 +121,8 @@ pub enum Action {
     Edit,
     Run,
     Read,
+    /// Something goes out to a connection of the user's.
+    Send,
     Other,
 }
 
@@ -116,7 +138,15 @@ pub enum ToolStatus {
 
 impl Item {
     pub fn text(id: impl Into<String>, kind: ItemKind, text: impl Into<String>) -> Self {
-        Self { id: id.into(), kind, text: text.into(), tool: None, member: None, pictures: vec![] }
+        Self {
+            id: id.into(),
+            kind,
+            text: text.into(),
+            tool: None,
+            member: None,
+            pictures: vec![],
+            files: vec![],
+        }
     }
 
     pub fn tool(id: impl Into<String>, tool: Tool) -> Self {
@@ -127,6 +157,7 @@ impl Item {
             tool: Some(tool),
             member: None,
             pictures: vec![],
+            files: vec![],
         }
     }
 
@@ -139,6 +170,7 @@ impl Item {
             tool: None,
             member: Some(member),
             pictures: vec![],
+            files: vec![],
         }
     }
 
@@ -153,6 +185,9 @@ impl Item {
         }
         let Some(tool) = &mut self.tool else { return false };
         tool.approval = None;
+        if tool.action == Action::Send && tool.status == ToolStatus::Running {
+            tool.output = Some(crate::runtime::UNKNOWN.into());
+        }
         tool.status = match tool.status {
             ToolStatus::Waiting => ToolStatus::Denied,
             ToolStatus::Running => ToolStatus::Failed,
@@ -216,6 +251,8 @@ pub struct Limit {
 
 /// What an adapter asks for, after a line from its agent or an action of the user.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+// one at a time, and most are the large one
+#[allow(clippy::large_enum_variant)]
 pub enum Step {
     /// Send this line to the agent.
     Write(Value),
@@ -231,9 +268,37 @@ pub enum Step {
     Usage(Usage),
     /// Used since the last such step.
     Spent(Spent),
+    /// A local agent has no network: Slave uses this tool of Conduit for it.
+    Conduit {
+        id: String,
+        name: String,
+        args: Value,
+    },
     /// What it is busy with, for as long as nothing else comes.
     Status(String),
     TurnEnd {
         error: Option<String>,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_send_that_was_cut_off_is_not_said_to_have_failed() {
+        let mut item = Item::tool(
+            "1",
+            Tool {
+                action: Action::Send,
+                target: "x".into(),
+                diff: None,
+                output: None,
+                status: ToolStatus::Running,
+                approval: None,
+            },
+        );
+        assert!(item.close_unfinished());
+        assert!(item.tool.unwrap().output.unwrap().contains("NOT KNOWN"));
+    }
 }

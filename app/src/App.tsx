@@ -4,6 +4,17 @@ import { api, desktop, onNotice, pickFolder } from './core/bridge';
 import { ActivityPage } from './pages/ActivityPage';
 import { AgentsPage } from './pages/AgentsPage';
 import { ChatView } from './chat/ChatView';
+import { ConnectionsPage } from './pages/ConnectionsPage';
+import { TeachingPage } from './pages/TeachingPage';
+import { ExamplesPage } from './studio/ExamplesPage';
+import { ExamsPage } from './studio/ExamsPage';
+import { InsidePage } from './studio/InsidePage';
+import { ModelsPage } from './studio/ModelsPage';
+import { TrainPage } from './studio/TrainPage';
+import { TeamsPage } from './pages/TeamsPage';
+import { WatchPage } from './pages/WatchPage';
+import type { How } from './chat/Composer';
+import { ToolsPage } from './pages/ToolsPage';
 import { ConduitPage } from './pages/ConduitPage';
 import { ExercisesPage } from './pages/ExercisesPage';
 import { FoldersPage } from './pages/FoldersPage';
@@ -13,9 +24,12 @@ import { ResourcesPage } from './pages/ResourcesPage';
 import { RulesPage } from './pages/RulesPage';
 import { SchedulePage } from './pages/SchedulePage';
 import { SettingsPage } from './pages/SettingsPage';
-import { type Page, SetupTabs, SideIcon, Sidebar } from './Sidebar';
+import { type Page, GroupTabs, SideIcon, Sidebar } from './Sidebar';
+import { forget } from './chat/keep';
+import { named } from './core/state';
 import { useView } from './core/useView';
-import type { Agent, Chat, Command, Rule } from './core/types';
+import { saved } from './ui/useDraft';
+import type { Agent, Chat, Command, Rule, Team } from './core/types';
 import { VoicePage } from './pages/VoicePage';
 import { UsagePage } from './pages/UsagePage';
 
@@ -26,11 +40,13 @@ export function App() {
   const { view, setView, hear } = useView();
   const [rules, setRules] = useState<Rule[]>([]);
   const [page, setPage] = useState<Page>('chat');
+  const [teams, setTeams] = useState<Team[]>([]);
   const [commands, setCommands] = useState<Command[]>([]);
   /** Moves on with every step of the exercises and all planned work. */
   const [beat, setBeat] = useState(0);
-  /** What a search led to. */
-  const [target, setTarget] = useState('');
+  const [studioBeat, setStudioBeat] = useState(0);
+  /** What a search led to, and in which chat: until that one is open, another is shown. */
+  const [target, setTarget] = useState({ chat: '', item: '', click: 0 });
   const [error, setError] = useState('');
   /** Text brought in from another app, for the box of the chat that opens. */
   const [given, setGiven] = useState('');
@@ -82,13 +98,19 @@ export function App() {
     void run(async () => {
       const off = await onNotice((notice) => {
         announce(notice, wanted.current).catch((e) => setError(String(e)));
-        if (notice.type === 'exam' || notice.type === 'planned' || notice.type === 'phone' || notice.type === 'voice' || notice.type === 'plans' || notice.type === 'logged') {
+        // macOS shows it
+        if (notice.type === 'news') return;
+        // many a second while a model is trained; only its own pages care
+        if (notice.type === 'studio') return setStudioBeat((n) => n + 1);
+        if (['exam', 'planned', 'phone', 'voice', 'plans', 'logged', 'watched'].includes(notice.type)) {
           setBeat((n) => n + 1);
           if (notice.type === 'planned') void run(async () => setChats(await api.chats()));
           return;
         }
         hear(notice);
         if (notice.type !== 'running') return;
+        // begun on the phone, it is not in the list yet
+        if (notice.running) void run(async () => setChats(await api.chats()));
         setBusy((old) => {
           const next = new Set(old);
           if (notice.running) next.add(notice.chat);
@@ -120,7 +142,7 @@ export function App() {
 
   const show = (id: string, item?: string) => {
     setPage('chat');
-    setTarget(item ?? '');
+    setTarget((t) => ({ chat: id, item: item ?? '', click: t.click + 1 }));
     return open(id);
   };
 
@@ -160,6 +182,7 @@ export function App() {
   const remove = (id: string) =>
     run(async () => {
       await api.remove(id);
+      forget(id);
       if (wanted.current === id) {
         wanted.current = '';
         setView(null);
@@ -180,17 +203,37 @@ export function App() {
       await open(id);
     });
 
+  const takeTeam = (id: string, agent: string, team: Team) =>
+    run(async () => {
+      if (agent !== team.lead) await api.switch(id, team.lead);
+      await api.team(id, team.members);
+      setChats(await api.chats());
+      await open(id);
+    });
+
+  // another page may have changed them
+  useEffect(() => {
+    if (page === 'chat') void run(async () => setTeams(await api.teams()));
+  }, [page, run]);
+
+  const showNew = async (id: string) => {
+    setChats(await api.chats());
+    await show(id);
+  };
+
   const showMember = (id: string) =>
     run(async () => {
       const { items, running } = await api.open(id);
       setView((v) => v && { ...v, members: { ...v.members, [id]: { items, running } } });
     });
 
-  const send = async (text: string, discuss: boolean, pictures: string[]) => {
+  const send = async (text: string, how: How, pictures: string[], files: number[]) => {
     if (!view) return false;
     let sent = false;
     await run(async () => {
-      await (discuss ? api.discuss : api.send)(view.chat.id, text, pictures);
+      const { id } = view.chat;
+      if (typeof how === 'object') await api.askChat(id, how.chat, text, pictures, files);
+      else await (how === 'discuss' ? api.discuss : api.send)(id, text, pictures, files);
       sent = true;
       setChats(await api.chats());
     });
@@ -228,17 +271,35 @@ export function App() {
             </button>
           </div>
         )}
-        <SetupTabs page={page} onPage={setPage} />
+        <GroupTabs page={page} onPage={setPage} />
         {page === 'rules' ? (
           <RulesPage
             rules={rules}
             agents={agents}
-            onSave={(next) => run(async () => setRules(await api.setRules(next)))}
+            onSave={(next) => run(async () => setRules(saved(await api.setRules(next))))}
           />
         ) : page === 'exercises' ? (
           <ExercisesPage agents={agents} rules={rules} beat={beat} run={run} />
         ) : page === 'schedule' ? (
           <SchedulePage agents={agents} chats={chats} beat={beat} run={run} />
+        ) : page === 'watch' ? (
+          <WatchPage agents={agents} chats={chats} beat={beat} run={run} onOpen={show} />
+        ) : page === 'connections' ? (
+          <ConnectionsPage beat={beat} run={run} onOpen={show} />
+        ) : page === 'teams' ? (
+          <TeamsPage agents={agents} run={run} onOpen={showNew} />
+        ) : page === 'teaching' ? (
+          <TeachingPage agents={agents} beat={beat} run={run} />
+        ) : page === 'models' ? (
+          <ModelsPage beat={studioBeat} run={run} onTrain={() => setPage('train')} onAgents={async () => setAgents(await api.agents())} />
+        ) : page === 'examples' ? (
+          <ExamplesPage beat={studioBeat} run={run} />
+        ) : page === 'train' ? (
+          <TrainPage beat={studioBeat} run={run} />
+        ) : page === 'exams' ? (
+          <ExamsPage beat={studioBeat} run={run} />
+        ) : page === 'inside' ? (
+          <InsidePage beat={studioBeat} run={run} />
         ) : page === 'agents' ? (
           <AgentsPage agents={agents} run={run} onAgents={async () => setAgents(await api.agents())} />
         ) : page === 'folders' ? (
@@ -255,6 +316,8 @@ export function App() {
           <UsagePage agents={agents} run={run} beat={beat} />
         ) : page === 'resources' ? (
           <ResourcesPage run={run} />
+        ) : page === 'tools' ? (
+          <ToolsPage run={run} />
         ) : page === 'conduit' ? (
           <ConduitPage run={run} />
         ) : page === 'settings' ? (
@@ -266,15 +329,26 @@ export function App() {
         ) : view ? (
           <ChatView
             key={view.chat.id}
-            view={view}
+            view={named(view, chats)}
             agents={agents}
             rules={rules}
             commands={commands}
-            target={target}
+            target={target.chat === view.chat.id ? target.item : ''}
+            click={target.click}
             onNew={() => create(view.chat.project)}
+            chats={chats}
+            onVisit={(id) => void show(id)}
             onPage={setPage}
+            onRename={(title) =>
+              run(async () => {
+                await api.rename(view.chat.id, title);
+                setChats(await api.chats());
+              })
+            }
             onAgent={(agent) => change(view.chat.id, agent)}
             onTeam={(team) => setTeam(view.chat.id, team)}
+            teams={teams}
+            onSaved={(team) => takeTeam(view.chat.id, view.chat.agent, team)}
             onMember={showMember}
             onSettle={(item, take) => run(() => api.settle(view.chat.id, item, take))}
             onSend={send}

@@ -151,6 +151,32 @@ async fn a_page_of_another_site_can_do_nothing_with_the_phones_cookie() {
 }
 
 #[tokio::test]
+async fn nothing_is_read_from_one_that_is_not_paired() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let b = bench().await;
+    let mut line =
+        tokio::net::TcpStream::connect(b.at.strip_prefix("http://").unwrap()).await.unwrap();
+    // a large message that never comes
+    line.write_all(b"POST /api/call/send HTTP/1.1\r\nhost: x\r\nx-slave: 1\r\ncontent-type: application/json\r\ncontent-length: 30000000\r\n\r\n{").await.unwrap();
+
+    let mut answer = [0; 12];
+    let read = tokio::time::timeout(Duration::from_secs(5), line.read_exact(&mut answer)).await;
+
+    read.expect("it waits for the rest").unwrap();
+    assert_eq!(&answer, b"HTTP/1.1 401");
+}
+
+#[tokio::test]
+async fn keeping_the_mac_awake_does_not_cut_off_the_phone() {
+    let b = bench().await;
+    let cookie = b.pair().await;
+    for awake in [true, false] {
+        b.runtime.set_phone(true, awake).await.unwrap();
+        assert_eq!(b.call(&cookie, "chats", json!({})).await.0, StatusCode::OK);
+    }
+}
+
+#[tokio::test]
 async fn a_phone_answers_one_question_at_a_time_and_it_is_written_down() {
     let b = bench().await;
     let cookie = b.pair().await;
@@ -267,8 +293,9 @@ async fn the_phone_is_told_once_and_only_while_the_user_is_away() {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    assert_eq!(b.runtime.news(here).unwrap(), vec![], "not yet: they may only be reading");
     let news = b.runtime.news(away).unwrap();
-    assert_eq!(news.len(), 1, "{news:?}");
+    assert_eq!(news.len(), 1, "it came after they had left: {news:?}");
     assert_eq!(news[0].body, "A is done");
 }
 

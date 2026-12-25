@@ -1,9 +1,38 @@
 import { memo } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { api, desktop } from '../core/bridge';
+import { type Source, evidence } from '../core/evidence';
+
+/** Where an answer from the web is from. The page opens in the browser, to see for oneself. */
+function Sources({ sources }: { sources: Source[] }) {
+  return (
+    <ol className="sources" aria-label="Where it is from">
+      {sources.map((s, n) => (
+        <li key={n}>
+          <span className="n">{s.n}</span>
+          <q>{s.quote}</q>
+          <button className="ghost" title={s.url} onClick={() => (desktop.here ? void api.openPage(s.url).catch(() => {}) : window.open(s.url, '_blank', 'noopener'))}>
+            {s.site}
+          </button>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+export function Answer({ text }: { text: string }) {
+  const { said, sources } = evidence(text);
+  return (
+    <>
+      <Words text={said} />
+      {sources.length > 0 && <Sources sources={sources} />}
+    </>
+  );
+}
 
 /** A link shows where it goes and does not leave the app; a picture is not fetched. */
-export const Answer = memo(({ text }: { text: string }) => (
+const Words = memo(({ text }: { text: string }) => (
   <Markdown
     remarkPlugins={[remarkGfm]}
     components={{

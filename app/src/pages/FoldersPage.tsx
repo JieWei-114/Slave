@@ -19,7 +19,8 @@ export function FoldersPage({ run }: { run: Run }) {
         <h1>Folders</h1>
         <p>
           Who may see what is in a folder. It holds wherever an agent works: a closed folder inside an open one stays
-          closed. macOS and Codex enforce it, not a request to the agent.
+          closed. macOS and Codex enforce it, not a request to the agent. If it was
+          committed to git, the repository around it still has its history: close that too.
         </p>
       </header>
       <section className="card folders">

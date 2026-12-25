@@ -14,7 +14,7 @@ while read -r line; do
   case "$line" in
     *'"bad"'*) exit 1 ;;
     *'"net"'*) if nc -z -w1 1.1.1.1 443 2>/dev/null; then echo '{"text":"out"}'; else echo '{"text":"kept in"}'; fi ;;
-    *Tropis*) echo "{\"text\":\"$$ with words\"}" ;;
+    *Kestrel*) echo "{\"text\":\"$$ with words\"}" ;;
     *) echo "{\"text\":\"$$\"}" ;;
   esac
 done
@@ -33,7 +33,7 @@ fn bench(idle: Duration, ready: bool) -> (Arc<Runtime>, tempfile::TempDir) {
     if ready {
         std::fs::write(data.join("voice/programs"), "mlx-audio==0.6.13").unwrap();
     }
-    let config = json!({ "blocked": [], "voice": { "model": model, "words": "Tropis" } });
+    let config = json!({ "blocked": [], "voice": { "model": model, "words": "Kestrel" } });
     std::fs::write(data.join("config.json"), config.to_string()).unwrap();
     let timing = Timing { idle, stop: Duration::from_millis(300) };
     (Runtime::new(&data, timing, Box::new(|_| ())).unwrap(), dir)

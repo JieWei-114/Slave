@@ -9,8 +9,23 @@ pub struct Command {
 }
 
 /// What the interface does by itself; a message cannot take these names.
-const OWN: [&str; 8] =
-    ["new", "phone", "discuss", "rules", "exercises", "schedule", "usage", "settings"];
+const OWN: [&str; 15] = [
+    "new",
+    "discuss",
+    "schedule",
+    "activity",
+    "guide",
+    "settings",
+    "agents",
+    "folders",
+    "rules",
+    "exercises",
+    "usage",
+    "resources",
+    "conduit",
+    "voice",
+    "phone",
+];
 const MOST: usize = 50;
 
 pub fn default() -> Vec<Command> {

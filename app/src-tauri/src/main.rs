@@ -6,9 +6,10 @@ use std::sync::Arc;
 
 use serde_json::Value;
 use slave_core::api;
-use slave_core::runtime::{Runtime, Timing};
+use slave_core::runtime::{Event, Notice, Runtime, Timing};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_notification::NotificationExt;
 
 #[tauri::command]
 async fn call(
@@ -17,9 +18,15 @@ async fn call(
     name: String,
     args: Value,
 ) -> Result<Value, String> {
+    let before = runtime.config();
     let answer = api::call(&runtime, &name, args).await?;
-    if name == "set_config" {
-        dictation::listen(&app, &runtime.config().voice)?;
+    // keys another app has: then nothing of it is kept
+    if name == "set_config"
+        && let Err(e) = dictation::listen(&app, &runtime.config().voice)
+    {
+        runtime.set_config((*before).clone())?;
+        dictation::listen(&app, &before.voice)?;
+        return Err(e);
     }
     Ok(answer)
 }
@@ -33,10 +40,22 @@ async fn pick_folder(app: AppHandle) -> Option<String> {
     picked.await.ok().flatten().map(|folder| folder.to_string())
 }
 
+/// There is no window yet to say it in.
+fn say(error: &str) {
+    const ALERT: &str =
+        "on run argv\ndisplay alert \"Slave cannot open\" message (item 1 of argv)\nend run";
+    let asked =
+        std::process::Command::new("/usr/bin/osascript").args(["-e", ALERT, error]).status();
+    if let Err(e) = asked {
+        eprintln!("Slave cannot open: {error} ({e})");
+    }
+}
+
 fn main() {
     slave_core::run_if_asked();
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             call,
@@ -47,11 +66,18 @@ fn main() {
         ])
         .setup(|app| {
             let handle = app.handle().clone();
-            let sink = Box::new(move |notice| {
+            let sink = Box::new(move |notice: Notice| {
+                if let Event::News { news } = &notice.event {
+                    let told =
+                        handle.notification().builder().title(&news.title).body(&news.body).show();
+                    if let Err(e) = told {
+                        eprintln!("not told: {e}");
+                    }
+                }
                 let _ = handle.emit("notice", notice);
             });
             let data = app.path().app_data_dir()?;
-            let runtime = Runtime::new(&data, Timing::default(), sink)?;
+            let runtime = Runtime::new(&data, Timing::default(), sink).inspect_err(|e| say(e))?;
             tauri::async_runtime::spawn(Runtime::keep_time(Arc::downgrade(&runtime)));
             let pages = app.asset_resolver();
             runtime.serve_pages(Box::new(move |path| {

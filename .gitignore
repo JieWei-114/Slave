@@ -9,3 +9,5 @@ voice_models/
 *.pem
 *.key
 *.log
+__pycache__/
+*.pyc

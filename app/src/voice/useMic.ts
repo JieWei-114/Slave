@@ -86,4 +86,3 @@ export function useMic(told: Told) {
   return { state, time, level, start, stop };
 }
 
-export type Mic = ReturnType<typeof useMic>;

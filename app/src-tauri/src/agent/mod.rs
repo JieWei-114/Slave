@@ -2,7 +2,7 @@
 //! agent wrote and the user's actions, and answers with the steps to take. The runtime takes them.
 
 mod claude;
-mod codex;
+pub mod codex;
 mod local;
 
 pub use codex::plan_limits as codex_limits;
@@ -31,9 +31,15 @@ pub trait Adapter: Send {
     /// The user's answer. An approval that is no longer waiting gives no steps.
     fn decide(&mut self, approval: &str, allow: bool) -> Vec<Step>;
     fn interrupt(&mut self) -> Vec<Step>;
+    /// Where its model answers, and what it has to show there.
+    fn reach(&mut self, _port: u16, _pass: &str, _model: &str) {}
+    /// What came of a `Step::Conduit`.
+    fn conduit(&mut self, _id: &str, _found: Result<String, String>) -> Vec<Step> {
+        vec![]
+    }
 }
 
-/// `options` are for a local agent only. In an `exam` nobody answers: the agent runs commands by
+/// `options` are for Slave's own agent only. In an `exam` nobody answers: the agent runs commands by
 /// itself, in a lock without network that lets it write in the project only.
 pub fn adapter(
     agent: &Agent,
@@ -46,11 +52,13 @@ pub fn adapter(
     let project: PathBuf = project.into();
     match agent.kind {
         AgentKind::ClaudeCli => {
-            Box::new(claude::Claude::new(agent.model.clone(), project, exam, closed.into()))
+            let role = agent.role.clone();
+            Box::new(claude::Claude::new(agent.model.clone(), role, project, exam, closed.into()))
         }
-        AgentKind::Local => Box::new(local::Local(options)),
+        AgentKind::Local | AgentKind::Service => Box::new(local::Local(options)),
         AgentKind::CodexAppServer => Box::new(codex::Codex::new(
             agent.model.clone(),
+            agent.role.clone(),
             project,
             resume.map(Into::into),
             exam,

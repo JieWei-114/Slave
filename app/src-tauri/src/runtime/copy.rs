@@ -274,10 +274,7 @@ pub fn forget(copies: &Path, id: &str) {
 }
 
 /// What a Slave that was closed in the middle of the work left behind.
-pub fn clear(copies: &Path) {
-    for home in std::fs::read_dir(copies).into_iter().flatten().flatten() {
-        if !home.path().join(KEPT).exists() {
-            let _ = std::fs::remove_dir_all(home.path());
-        }
-    }
+pub fn left(copies: &Path) -> Vec<PathBuf> {
+    let homes = std::fs::read_dir(copies).into_iter().flatten().flatten().map(|home| home.path());
+    homes.filter(|home| !home.join(KEPT).exists()).collect()
 }

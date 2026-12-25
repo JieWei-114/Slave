@@ -1,19 +1,27 @@
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useGrow } from '../ui/Fields';
-import { Chosen, PictureButton } from './Pictures';
+import { api } from '../core/bridge';
+import { AttachButton, Uploads } from './Files';
+import { Chosen } from './Pictures';
+import { useFiles } from './useFiles';
 import { usePictures } from './usePictures';
+import { going, words } from './keep';
+import { WebButton } from './WebPanel';
 import { MicButton } from '../voice/MicButton';
 import { PAGES, type Page } from '../Sidebar';
 import { expand } from '../core/state';
 import type { Command } from '../core/types';
 
 interface Props {
+  chat: string;
   running: boolean;
   /** The agent may not work in this folder. */
   closed: boolean;
   placeholder: string;
   /** There are helpers, so there can be a discussion. */
   team: boolean;
+  /** The user's other chats, which can be asked with @. */
+  others: Other[];
   commands: Command[];
   /** Who answers and who helps. */
   tools: ReactNode;
@@ -26,27 +34,49 @@ interface Props {
   onGiven: () => void;
   /** The agent can look at pictures. */
   sees: boolean;
-  onSend: (text: string, discuss: boolean, pictures: string[]) => Promise<boolean>;
+  onSend: (text: string, how: How, pictures: string[], files: number[]) => Promise<boolean>;
+}
+
+/** Answered at once, after a discussion of the helpers, or after this other chat was asked. */
+export type How = 'send' | 'discuss' | { chat: string };
+
+export interface Other {
+  id: string;
+  title: string;
+  /** Its folder and its agent. */
+  about: string;
 }
 
 interface Choice {
+  key: string;
   name: string;
   about: string;
   /** Absent: it is put into the box, for the user to add to it. */
   act?: () => void;
 }
 
-const DISCUSS =
-  "Each helper answers on its own, then they read and criticise each other's answers, and the agent of this chat concludes. Costs several times a normal message.";
-
 export function Composer(props: Props) {
-  const { running, closed, placeholder, team, commands, tools, onNew, onPage, onStop, onSend, onError, given, onGiven, sees } = props;
-  const [draft, setDraft] = useState('');
+  const { running, closed, placeholder, team, others, commands, tools, onNew, onPage, onStop, onSend, onError, given, onGiven, sees } = props;
+  const draft = words.use(props.chat);
+  const setDraft = (text: string) => words.set(props.chat, () => text);
+  const sending = going.use(props.chat);
   const [picked, setPicked] = useState(0);
+  const [chosen, setChosen] = useState('');
+  // it may have been deleted meanwhile
+  const other = others.find((c) => c.id === chosen);
   const [hidden, setHidden] = useState(false);
   const box = useGrow(draft);
-  const { pictures, add, remove, clear } = usePictures(sees, onError);
-  const empty = !draft.trim() && !pictures.length;
+  const { pictures, add: addPictures, remove, sent: picturesSent, ready } = usePictures(props.chat, onError);
+  const files = useFiles(props.chat, api, onError);
+  const waits = !files.ready || !ready || sending;
+  const empty = (!draft.trim() && !pictures.length && !files.files.length) || waits;
+  const add = (chosen: Iterable<File>) => {
+    const all = [...chosen];
+    // one that cannot see pictures gets what Conduit reads in them
+    const picture = (file: File) => sees && file.type.startsWith('image/');
+    void addPictures(all.filter(picture));
+    files.add(all.filter((file) => !picture(file)));
+  };
   const asked = useRef<number | null>(null);
 
   useEffect(() => {
@@ -64,25 +94,50 @@ export function Composer(props: Props) {
     asked.current = null;
   }, [draft]);
 
-  const send = async (text: string, discuss: boolean) => {
-    if ((!text.trim() && !pictures.length) || running || closed) return;
-    if (!(await onSend(expand(text, commands), discuss, pictures))) return;
-    setDraft('');
-    clear();
+  const send = async (text: string, how: How) => {
+    if (empty || running || closed) return;
+    const these = files.files;
+    going.set(props.chat, () => true);
+    const went = await onSend(expand(text, commands), how, pictures, files.ids);
+    going.set(props.chat, () => false);
+    if (!went) return;
+    setChosen('');
+    // what was written meanwhile stays
+    words.set(props.chat, (now) => (now === draft ? '' : now));
+    picturesSent(pictures);
+    files.sent(these);
   };
 
   const all: Choice[] = [
-    ...commands.map((c) => ({ name: c.name, about: c.text })),
-    ...(team ? [{ name: 'discuss', about: 'The helpers answer and argue first' }] : []),
-    { name: 'new', about: 'A new chat in this folder', act: onNew },
+    ...commands.map((c) => ({ key: c.name, name: `/${c.name}`, about: c.text, act: undefined })),
+    ...(team ? [{ key: 'discuss', name: '/discuss', about: 'The helpers answer and argue first' }] : []),
+    { key: 'new', name: '/new', about: 'A new chat in this folder', act: onNew },
     ...(Object.keys(PAGES) as (keyof typeof PAGES)[]).map((page) => ({
-      name: page,
+      key: page,
+      name: `/${page}`,
       about: `Open "${PAGES[page]}"`,
       act: () => onPage(page),
     })),
   ];
   const typed = /^\/(\S*)$/.exec(draft)?.[1]?.toLowerCase();
-  const choices = typed === undefined || hidden ? [] : all.filter((c) => c.name.startsWith(typed));
+  // the word being written, when it names a chat
+  const naming = /(?:^|\s)@([^\s@]*)$/.exec(draft)?.[1]?.toLowerCase();
+  const chats = (word: string): Choice[] =>
+    others
+      .filter((c) => c.title.toLowerCase().includes(word))
+      .slice(0, 30)
+      .map((c) => ({
+        key: c.id,
+        name: c.title,
+        about: c.about,
+        act: () => {
+          setChosen(c.id);
+          setDraft(draft.slice(0, draft.length - word.length - 1));
+          box.current?.focus();
+        },
+      }));
+  const named = naming === undefined ? [] : chats(naming);
+  const choices = hidden ? [] : typed !== undefined ? all.filter((c) => c.key.startsWith(typed)) : named;
   const at = Math.min(picked, choices.length - 1);
 
   const pick = (choice: Choice) => {
@@ -92,13 +147,13 @@ export function Composer(props: Props) {
       choice.act();
       return;
     }
-    setDraft(`/${choice.name} `);
+    setDraft(`${choice.name} `);
     box.current?.focus();
   };
 
   const submit = () => {
     const [, about] = /^\/discuss\s+([\s\S]+)/i.exec(draft) ?? [];
-    void (about && team ? send(about, true) : send(draft, false));
+    void (about && team ? send(about, 'discuss') : send(draft, other ? { chat: other.id } : 'send'));
   };
 
   return (
@@ -107,13 +162,13 @@ export function Composer(props: Props) {
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault();
-        void add(e.dataTransfer.files);
+        add(e.dataTransfer.files);
       }}
       onPaste={(e) => {
         // copied from a page, a picture comes with its text: then the text is meant
         if (e.clipboardData.getData('text/plain')) return;
         if (e.clipboardData.files.length) e.preventDefault();
-        void add(e.clipboardData.files);
+        add(e.clipboardData.files);
       }}
       onSubmit={(e) => {
         e.preventDefault();
@@ -121,10 +176,10 @@ export function Composer(props: Props) {
       }}
     >
       {choices.length > 0 && (
-        <ul className="commands" role="listbox" aria-label="Commands">
+        <ul className="commands" role="listbox" aria-label={typed === undefined ? 'Your other chats' : 'Commands'}>
           {choices.map((c, n) => (
             <li
-              key={c.name}
+              key={c.key}
               role="option"
               aria-selected={n === at}
               ref={(li) => {
@@ -136,12 +191,23 @@ export function Composer(props: Props) {
                 pick(c);
               }}
             >
-              <b>/{c.name}</b> <span>{c.about}</span>
+              <b>{c.name}</b> <span>{c.about}</span>
             </li>
           ))}
         </ul>
       )}
+      {other && (
+        <div className="asks">
+          <span>
+            Ask <b>{other.title}</b> <small>{other.about}</small>
+          </span>
+          <button type="button" className="ghost" aria-label="Do not ask that chat" onClick={() => setChosen('')}>
+            ×
+          </button>
+        </div>
+      )}
       <Chosen pictures={pictures} onRemove={remove} />
+      <Uploads files={files.files} onRemove={files.remove} onSetUp={() => onPage('conduit')} />
       <textarea
         aria-label="Message"
         autoFocus
@@ -167,6 +233,8 @@ export function Composer(props: Props) {
             pick(choice);
           } else if (choice && e.key === 'Escape') {
             setHidden(true);
+          } else if (other && !draft && e.key === 'Backspace') {
+            setChosen('');
           } else if (e.key === 'Enter' && !e.shiftKey) {
             e.preventDefault();
             submit();
@@ -175,12 +243,13 @@ export function Composer(props: Props) {
       />
       <div className="bar">
         {tools}
-        <PictureButton onAdd={(files) => void add(files)} />
+        <AttachButton onAdd={add} />
+        <WebButton chat={props.chat} />
         <MicButton
           onError={onError}
           onSetUp={() => onPage('voice')}
           onText={(text) => {
-            setDraft((old) => (old && !/\s$/.test(old) ? `${old} ${text}` : old + text));
+            words.set(props.chat, (old) => (old && !/\s$/.test(old) ? `${old} ${text}` : old + text));
             box.current?.focus();
           }}
         />
@@ -189,16 +258,9 @@ export function Composer(props: Props) {
             Stop
           </button>
         ) : (
-          <>
-            {team && (
-              <button type="button" title={DISCUSS} disabled={!draft.trim() || closed} onClick={() => void send(draft, true)}>
-                Discuss
-              </button>
-            )}
-            <button type="submit" className="primary" disabled={empty || closed}>
-              Send
-            </button>
-          </>
+          <button type="submit" className="primary" disabled={empty || closed || (!!other && !draft.trim())}>
+            {sending ? 'Sending…' : other ? 'Ask' : 'Send'}
+          </button>
         )}
       </div>
     </form>

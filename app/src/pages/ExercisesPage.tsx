@@ -70,12 +70,12 @@ function Editor({ exercise, works, onSave, onClose }: {
               value={e.folder}
               title={e.folder}
               onChange={async (x) => {
-                const folder = x.target.value || (await pickFolder());
+                const folder = x.target.value === 'other' ? await pickFolder() : x.target.value;
                 if (folder) setE({ ...e, folder });
               }}
             >
-              {e.folder ? <option value={e.folder}>{home(e.folder)}</option> : <option value="-">Pick…</option>}
-              <option value="">{e.folder ? 'Another…' : 'Choose a folder…'}</option>
+              <option value={e.folder}>{e.folder ? home(e.folder) : 'Pick…'}</option>
+              <option value="other">{e.folder ? 'Another…' : 'Choose a folder…'}</option>
             </select>
           </Field>
           <Field label="As of commit or branch">
@@ -163,10 +163,10 @@ export function ExercisesPage({ agents, rules, beat, run }: {
   return (
     <div className="page">
       <header>
-        <h1>Exercises</h1>
+        <h1>Tests</h1>
         <p>
-          Shows which agent is good at which work. Each works in a fresh copy of the files, off the network;
-          Slave then checks the result. It uses your plans like any other work.
+          Shows which agent is good at which work; nothing about the agents changes. Each works in a fresh copy of the
+          files, off the network, and Slave checks the result. It uses your plans like any other work.
         </p>
       </header>
       <section className="card">
@@ -209,7 +209,7 @@ export function ExercisesPage({ agents, rules, beat, run }: {
         <table className="marks">
           <thead>
             <tr>
-              <th>Work and exercise</th>
+              <th>Work and test</th>
               {shown.map((a) => (
                 <th key={a.id}>{a.name}</th>
               ))}

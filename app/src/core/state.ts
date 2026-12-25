@@ -32,6 +32,9 @@ function step<T extends Thread>(thread: T, notice: Notice): T {
     case 'voice':
     case 'logged':
     case 'plans':
+    case 'watched':
+    case 'studio':
+    case 'news':
       return thread;
     case 'item': {
       const at = thread.items.findIndex((item) => item.id === notice.item.id);
@@ -47,6 +50,9 @@ function step<T extends Thread>(thread: T, notice: Notice): T {
     }
   }
 }
+
+/** The first message names a chat, which the list hears of first. */
+export const named = (view: View, chats: Chat[] = []): View => ({ ...view, chat: { ...view.chat, title: chats.find((c) => c.id === view.chat.id)?.title || view.chat.title } });
 
 export function apply(view: View, notice: Notice): View {
   if (notice.chat !== view.chat.id) {
@@ -84,7 +90,7 @@ const asks = (thread: Thread) =>
 /** Something waits for the user's yes, from the agent or one of its helpers. */
 export const waits = (view: View) => asks(view) || Object.values(view.members).some(asks);
 
-export type LineKind = 'add' | 'del' | 'hunk' | 'file' | 'same';
+type LineKind = 'add' | 'del' | 'hunk' | 'file' | 'same';
 
 /** A diff's lines with what each one is. A line of content that starts like a header is not one. */
 export function diffLines(diff: string): { kind: LineKind; text: string }[] {
@@ -147,7 +153,7 @@ export function expand(message: string, commands: Command[]): string {
   return more ? `${command.text}\n\n${more}` : command.text;
 }
 
-export type Limit = Usage['limits'][number];
+type Limit = Usage['limits'][number];
 
 /** A limit as it stands now: what was heard before it started again does not hold any more. */
 export const usedNow = (limit: Limit, now: number) =>
@@ -173,7 +179,8 @@ export const sum = (rows: { spent: Spent }[]) =>
 
 /** Steps that only looked or ran, and ended well, one after another: they are shown as one line. */
 export function grouped(items: Item[]): (Item | Item[])[] {
-  const quiet = (i: Item) => i.tool?.status === 'done' && i.tool.action !== 'edit';
+  // whether an answer's evidence holds is for the user to see
+  const quiet = ({ tool }: Item) => tool?.status === 'done' && tool.action !== 'edit' && tool.action !== 'send' && !tool.target.startsWith('Evidence: ');
   const rows: (Item | Item[])[] = [];
   for (let from = 0; from < items.length; ) {
     let to = from;
@@ -207,7 +214,7 @@ export const ACCESS: Record<Access, { name: string; about: string }> = {
 /** A path as people write it. */
 export const home = (path: string) => path.replace(/^\/Users\/[^/]+/, '~');
 
-export interface Score {
+interface Score {
   passed: number;
   tried: number;
   /** It broke off: says nothing about how good the agent is. */
@@ -231,3 +238,46 @@ export function score(attempts: Attempt[]): Score {
 }
 
 export const folderName = (path: string) => path.split('/').filter(Boolean).at(-1) ?? path;
+
+/** Minutes in words. */
+export function spell(minutes: number): string {
+  const [n, unit] = minutes % 1440 === 0 ? [minutes / 1440, 'day'] : minutes % 60 === 0 ? [minutes / 60, 'hour'] : [minutes, 'minute'];
+  return `${n} ${unit}${n === 1 ? '' : 's'}`;
+}
+
+/** "every hour", "every 5 minutes". */
+export const every = (minutes: number) => `every ${spell(minutes).replace(/^1 /, '')}`;
+
+/** A moment, with its day only when that is not today. */
+export function when(at: number): string {
+  const [then, now] = [new Date(at), new Date()];
+  const time = then.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return then.toDateString() === now.toDateString()
+    ? time
+    : `${then.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${time}`;
+}
+
+/** Two short texts line by line: what both have, what went, what came. */
+export function diffWords(before: string, after: string): { kind: string; text: string }[] {
+  const [a, b] = [before ? before.split('\n') : [], after ? after.split('\n') : []];
+  // the longest lines in common from each place on
+  const same = Array.from({ length: a.length + 1 }, () => new Array<number>(b.length + 1).fill(0));
+  for (let i = a.length - 1; i >= 0; i--)
+    for (let j = b.length - 1; j >= 0; j--)
+      same[i]![j] = a[i] === b[j] ? same[i + 1]![j + 1]! + 1 : Math.max(same[i + 1]![j]!, same[i]![j + 1]!);
+  const lines: { kind: string; text: string }[] = [];
+  for (let i = 0, j = 0; i < a.length || j < b.length; ) {
+    if (i < a.length && j < b.length && a[i] === b[j]) {
+      lines.push({ kind: 'ctx', text: a[i]! });
+      i++;
+      j++;
+    } else if (i < a.length && (j >= b.length || same[i + 1]![j]! >= same[i]![j + 1]!)) lines.push({ kind: 'del', text: `- ${a[i++]}` });
+    else lines.push({ kind: 'add', text: `+ ${b[j++]}` });
+  }
+  return lines;
+}
+
+/** From which item on a chat is drawn, so that the one a search led to is among them. At -1 it is
+ *  none of the chat's own: a helper said it, anywhere, so all is drawn. Given its own answer it
+ *  gives the same again: asked on every draw, anything else would never end. */
+export const drawnFrom = (first: number, sought: number) => (sought < first ? Math.max(sought - 20, 0) : first);

@@ -9,6 +9,7 @@ use crate::config::AgentKind;
 use crate::runtime::exam::Attempt;
 use crate::schedule::Now;
 use crate::types::{Item, Limit, Spent, Usage};
+use crate::watch::Entry;
 
 /// The conversations, in one SQLite file.
 pub struct Store(Connection);
@@ -72,6 +73,74 @@ pub struct Paired {
     pub name: String,
     pub added: i64,
     pub seen: i64,
+}
+
+/// Something that was found by a watch.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Saw {
+    pub id: i64,
+    pub at: i64,
+    #[serde(flatten)]
+    pub entry: Entry,
+}
+
+fn saw(row: &Row) -> rusqlite::Result<Saw> {
+    let entry = serde_json::from_str(&row.get::<_, String>(2)?).unwrap_or_default();
+    Ok(Saw { id: row.get(0)?, at: row.get(1)?, entry })
+}
+
+/// Something an agent wanted to send to a connection.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Send {
+    pub id: String,
+    pub at: i64,
+    pub connection: String,
+    pub action: String,
+    pub chat: String,
+    pub who: String,
+    pub given: serde_json::Value,
+    pub state: Sent,
+    pub answer: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Sent {
+    /// For practice, and not sent.
+    Practised,
+    Asked,
+    Refused,
+    /// On its way, or broken off there: it may have arrived.
+    Sending,
+    Unknown,
+    Done,
+    /// The other side said no.
+    Failed,
+}
+
+impl Sent {
+    const ALL: [(Self, &'static str); 7] = [
+        (Self::Practised, "practised"),
+        (Self::Asked, "asked"),
+        (Self::Refused, "refused"),
+        (Self::Sending, "sending"),
+        (Self::Unknown, "unknown"),
+        (Self::Done, "done"),
+        (Self::Failed, "failed"),
+    ];
+
+    fn name(self) -> &'static str {
+        Self::ALL.iter().find(|(state, _)| *state == self).map_or("unknown", |(_, name)| name)
+    }
+
+    fn named(name: &str) -> Self {
+        Self::ALL.iter().find(|(_, n)| *n == name).map_or(Self::Unknown, |(state, _)| *state)
+    }
+
+    /// It has taken, or may yet take, of what is allowed in a day.
+    pub fn counts(self) -> bool {
+        !matches!(self, Self::Refused | Self::Failed)
+    }
 }
 
 /// What an agent or the user did.
@@ -279,7 +348,162 @@ impl Store {
             )
             .map_err(text)?;
         }
+        if version < 8 {
+            db.execute_batch(
+                "BEGIN;
+                 CREATE TABLE found (
+                   id INTEGER PRIMARY KEY AUTOINCREMENT,
+                   watch TEXT NOT NULL,
+                   key TEXT NOT NULL,
+                   at INTEGER NOT NULL,
+                   body TEXT NOT NULL,
+                   UNIQUE (watch, key)
+                 );
+                 CREATE TABLE sends (
+                   id TEXT PRIMARY KEY,
+                   at INTEGER NOT NULL,
+                   connection TEXT NOT NULL,
+                   action TEXT NOT NULL,
+                   chat TEXT NOT NULL,
+                   who TEXT NOT NULL,
+                   given TEXT NOT NULL,
+                   state TEXT NOT NULL,
+                   answer TEXT NOT NULL DEFAULT ''
+                 );
+                 -- what was sent today counts against the limits; the page shows the latest
+                 CREATE INDEX sends_by_connection ON sends (connection, at);
+                 PRAGMA user_version = 8;
+                 COMMIT;",
+            )
+            .map_err(text)?;
+        }
         Ok(Self(db))
+    }
+
+    /// Its number, if this was not there before.
+    pub fn add_found(&self, watch: &str, entry: &Entry, now: i64) -> Result<Option<i64>> {
+        let body = serde_json::to_string(entry).map_err(text)?;
+        let added = self
+            .0
+            .execute(
+                "INSERT OR IGNORE INTO found (watch, key, at, body) VALUES (?1, ?2, ?3, ?4)",
+                params![watch, entry.key, now, body],
+            )
+            .map_err(text)?;
+        Ok((added > 0).then(|| self.0.last_insert_rowid()))
+    }
+
+    /// Keeps the newest of each.
+    pub fn trim_found(&self, watch: &str) -> Result<()> {
+        self.0
+            .execute(
+                "DELETE FROM found WHERE watch = ?1 AND id <= (SELECT id FROM found
+                 WHERE watch = ?1 ORDER BY id DESC LIMIT 1 OFFSET 5000)",
+                [watch],
+            )
+            .map(drop)
+            .map_err(text)
+    }
+
+    pub fn forget_found(&self, watch: &str) -> Result<()> {
+        self.0.execute("DELETE FROM found WHERE watch = ?1", [watch]).map(drop).map_err(text)
+    }
+
+    /// The latest first; `words` anywhere in them.
+    pub fn found(&self, watch: &str, words: &str, since: i64, most: usize) -> Result<Vec<Saw>> {
+        let mut query = self
+            .0
+            .prepare(
+                "SELECT id, at, body FROM found WHERE watch = ?1 AND at >= ?2
+                 AND body LIKE ?3 ESCAPE '\\' ORDER BY id DESC LIMIT ?4",
+            )
+            .map_err(text)?;
+        let rows = query.query_map(params![watch, since, like(words), most as i64], saw);
+        rows.map_err(text)?.map(|row| row.map_err(text)).collect()
+    }
+
+    /// Those of these numbers that are still there, the oldest first.
+    pub fn found_of(&self, ids: &[i64]) -> Result<Vec<Saw>> {
+        let mut query =
+            self.0.prepare("SELECT id, at, body FROM found WHERE id = ?1").map_err(text)?;
+        let one = |id: &i64| query.query_row([id], saw).optional().map_err(text).transpose();
+        ids.iter().filter_map(one).collect()
+    }
+
+    pub fn add_send(&self, send: &Send) -> Result<()> {
+        self.0
+            .execute(
+                "INSERT INTO sends (id, at, connection, action, chat, who, given, state)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    send.id,
+                    send.at,
+                    send.connection,
+                    send.action,
+                    send.chat,
+                    send.who,
+                    send.given.to_string(),
+                    send.state.name()
+                ],
+            )
+            .map(drop)
+            .map_err(text)
+    }
+
+    pub fn set_send(&self, id: &str, state: Sent, answer: &str) -> Result<()> {
+        self.0
+            .execute(
+                "UPDATE sends SET state = ?2, answer = ?3 WHERE id = ?1",
+                params![id, state.name(), answer],
+            )
+            .map(drop)
+            .map_err(text)
+    }
+
+    /// On its way from now on.
+    pub fn sending(&self, id: &str, at: i64) -> Result<()> {
+        self.0
+            .execute("UPDATE sends SET state = 'sending', at = ?2 WHERE id = ?1", params![id, at])
+            .map(drop)
+            .map_err(text)
+    }
+
+    /// The latest first. `today`: only this day's, by this machine's clock.
+    pub fn sends(&self, connection: &str, today: bool, most: usize) -> Result<Vec<Send>> {
+        let mut query = self
+            .0
+            .prepare(
+                "SELECT id, at, connection, action, chat, who, given, state, answer FROM sends
+                 WHERE connection = ?1 AND (NOT ?2 OR at >=
+                   CAST(strftime('%s', 'now', 'localtime', 'start of day', 'utc') AS INTEGER) * 1000)
+                 ORDER BY at DESC LIMIT ?3",
+            )
+            .map_err(text)?;
+        let rows = query.query_map(params![connection, today, most as i64], |row| {
+            Ok(Send {
+                id: row.get(0)?,
+                at: row.get(1)?,
+                connection: row.get(2)?,
+                action: row.get(3)?,
+                chat: row.get(4)?,
+                who: row.get(5)?,
+                given: serde_json::from_str(&row.get::<_, String>(6)?).unwrap_or_default(),
+                state: Sent::named(&row.get::<_, String>(7)?),
+                answer: row.get(8)?,
+            })
+        });
+        rows.map_err(text)?.map(|row| row.map_err(text)).collect()
+    }
+
+    /// Slave was closed while these were on their way: whether they arrived is not known. Those
+    /// that still waited for a yes were not sent.
+    pub fn close_sends(&self) -> Result<()> {
+        self.0
+            .execute_batch(
+                "UPDATE sends SET state = 'refused' WHERE state = 'asked';
+                 UPDATE sends SET state = 'unknown' WHERE state = 'sending';",
+            )
+            .map_err(text)
     }
 
     /// What the user set in the window; none if they have not changed it.
@@ -299,6 +523,21 @@ impl Store {
         self.0
             .execute("INSERT OR REPLACE INTO settings (name, body) VALUES (?1, ?2)", [name, &body])
             .map(drop)
+            .map_err(text)
+    }
+
+    pub fn forget_setting(&self, name: &str) -> Result<()> {
+        self.0.execute("DELETE FROM settings WHERE name = ?1", [name]).map(drop).map_err(text)
+    }
+
+    /// A time in milliseconds, as this machine's clock shows it.
+    pub fn when(&self, at: i64) -> Result<String> {
+        self.0
+            .query_row(
+                "SELECT strftime('%Y-%m-%d %H:%M', ?1 / 1000, 'unixepoch', 'localtime')",
+                [at],
+                |row| row.get(0),
+            )
             .map_err(text)
     }
 
@@ -601,6 +840,11 @@ impl Store {
             .map_err(text)
     }
 
+    pub fn rename(&self, id: &str, title: &str) -> Result<()> {
+        let change = "UPDATE chats SET title = ?2 WHERE id = ?1";
+        self.0.execute(change, params![id, title]).map(drop).map_err(text)
+    }
+
     pub fn set_agent(&self, id: &str, agent: &str) -> Result<()> {
         self.0
             .execute("UPDATE chats SET agent = ?2, usage = '{}' WHERE id = ?1", [id, agent])
@@ -625,11 +869,13 @@ impl Store {
         self.0.execute("DELETE FROM places WHERE chat = ?1", [chat]).map(drop).map_err(text)
     }
 
+    /// Another conversation than before has seen nothing yet.
     pub fn set_session(&self, chat: &str, agent: &str, session: &str) -> Result<()> {
         self.0
             .execute(
                 "INSERT INTO places (chat, agent, session) VALUES (?1, ?2, ?3)
-                 ON CONFLICT (chat, agent) DO UPDATE SET session = excluded.session",
+                 ON CONFLICT (chat, agent) DO UPDATE SET session = excluded.session,
+                   seen = CASE WHEN session IS excluded.session THEN seen ELSE 0 END",
                 [chat, agent, session],
             )
             .map(drop)

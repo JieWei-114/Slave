@@ -6,6 +6,8 @@ use std::path::{Component, Path};
 
 use serde::{Deserialize, Serialize};
 
+use crate::config::settled;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Exercise {
@@ -84,7 +86,7 @@ pub fn default() -> Vec<Exercise> {
         "Design, hard bugs, risky changes",
         "Translating and tidying text",
     );
-    vec![
+    let mut all = vec![
         read(
             "limits",
             "Five limits in the old Slave",
@@ -194,7 +196,10 @@ comments. Find every reason and repair it, in both files. Keep the interface.",
 says all it must do; every sentence there is checked. You cannot run it, so go through your code \
 with cases of your own before you finish.",
         ),
-    ]
+    ];
+    // a repository only its author has
+    all.retain(|e| e.folder.is_empty() || settled(&e.folder).is_dir());
+    all
 }
 
 fn inside(path: &str) -> bool {
@@ -203,7 +208,7 @@ fn inside(path: &str) -> bool {
 
 pub fn checked(exercises: Vec<Exercise>) -> Result<Vec<Exercise>, String> {
     if exercises.len() > MOST {
-        return Err(format!("at most {MOST} exercises"));
+        return Err(format!("at most {MOST} tests"));
     }
     let mut done: Vec<Exercise> = vec![];
     for mut e in exercises {
@@ -212,7 +217,7 @@ pub fn checked(exercises: Vec<Exercise>) -> Result<Vec<Exercise>, String> {
         }
         e.hidden = e.hidden.iter().map(|h| h.trim().to_owned()).filter(|h| !h.is_empty()).collect();
         if e.name.is_empty() || e.work.is_empty() || e.task.is_empty() {
-            return Err("an exercise needs a name, a kind of work and a task".into());
+            return Err("a test needs a name, a kind of work and a task".into());
         }
         let wrong = |what: &str| Err(format!("\"{}\": {what}", e.name));
         if e.folder.is_empty() && e.files.is_empty() {

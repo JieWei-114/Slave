@@ -31,7 +31,7 @@ export function ActivityPage({ run, beat, onOpen }: { run: Run; beat: number; on
       <header>
         <h1>Activity</h1>
         <p>
-          Every file changed and command run, and who allowed it, here or from a phone. It stays when a chat is
+          Every file changed, command run and thing sent, and who allowed it, here or from a phone. It stays when a chat is
           deleted. Reading is not listed.
         </p>
       </header>

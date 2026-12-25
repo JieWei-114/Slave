@@ -14,7 +14,7 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 
-use super::{Event, Runtime, find, lock};
+use super::{Event, Programs, Runtime, find, lock};
 use crate::{lock as sandbox, model};
 
 const LISTEN: &str = include_str!("voice/listen.py");
@@ -139,8 +139,12 @@ fn python(home: &Path) -> PathBuf {
     home.join("env/bin/python")
 }
 
-async fn run(command: &mut Command) -> Result<(), String> {
-    let out = command.stdin(Stdio::null()).kill_on_drop(true).output().await;
+/// Runs a program to its end; what it said last is why it failed.
+pub(super) async fn run(programs: &Programs, command: &mut Command) -> Result<(), String> {
+    let command = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let child = command.process_group(0).kill_on_drop(true).spawn().map_err(|e| e.to_string())?;
+    let _held = programs.hold(&child);
+    let out = child.wait_with_output().await;
     let out = out.map_err(|e| e.to_string())?;
     if out.status.success() {
         return Ok(());
@@ -196,16 +200,21 @@ impl Runtime {
             let uv = find("uv", self.path().await)
                 .ok_or("uv is not installed. In a terminal: brew install uv")?;
             let mut make = Command::new(&uv);
-            run(make.args(["venv", "--clear", "--python", "3.12"]).arg(home.join("env"))).await?;
+            run(
+                &self.programs,
+                make.args(["venv", "--clear", "--python", "3.12"]).arg(home.join("env")),
+            )
+            .await?;
             let mut fill = Command::new(&uv);
-            run(fill.args(["pip", "install", PROGRAMS, "--python"]).arg(&python)).await?;
+            run(&self.programs, fill.args(["pip", "install", PROGRAMS, "--python"]).arg(&python))
+                .await?;
             std::fs::write(&done, PROGRAMS).map_err(|e| format!("{}: {e}", done.display()))?;
         }
         let name = self.config().voice.model.clone();
         if model::folder(&name).is_none() {
             lock(&self.voice.setup).step = Some("Downloading the model");
             self.tell("", Event::Voice);
-            run(Command::new(&python).args(["-I", "-c", DOWNLOAD, &name])).await?;
+            run(&self.programs, Command::new(&python).args(["-I", "-c", DOWNLOAD, &name])).await?;
         }
         match model::folder(&name) {
             Some(_) => Ok(()),

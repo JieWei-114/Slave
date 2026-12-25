@@ -1,6 +1,7 @@
 //! macOS's own sandbox, as the lock that keeps a local agent off the network. It holds for the
 //! process and everything it starts, and cannot be left from inside.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 pub const PROGRAM: &str = "/usr/bin/sandbox-exec";
@@ -33,8 +34,17 @@ pub fn only(lock: String, folders: &[&Path]) -> Result<String, String> {
     })
 }
 
-/// Adds to a lock that these can be neither read nor written, whatever it says before.
+/// Adds to a lock that these can be neither read nor written, whatever it says before. The folders
+/// around them stay where they are: under another name, what is in them would be open.
 pub fn without(lock: String, closed: &[PathBuf]) -> Result<String, String> {
+    let around: BTreeSet<&Path> = closed.iter().flat_map(|p| p.ancestors().skip(1)).collect();
+    let lock = around.into_iter().try_fold(lock, |lock, folder| {
+        let folder = folder.display().to_string();
+        if folder.contains(['"', '\\']) {
+            return Err(format!("{folder}: this path cannot be locked"));
+        }
+        Ok(format!("{lock}(deny file-write-unlink (literal \"{folder}\"))"))
+    })?;
     closed.iter().try_fold(lock, |lock, path| {
         let path = path.display().to_string();
         if path.contains(['"', '\\']) {

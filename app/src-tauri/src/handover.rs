@@ -32,6 +32,7 @@ fn tool_entry(tool: &Tool) -> Option<String> {
         Action::Read => return None,
         Action::Edit => "Edit",
         Action::Run => "Command",
+        Action::Send => "Sent",
         Action::Other => "Tool",
     };
     let outcome = match tool.status {
@@ -53,12 +54,19 @@ fn note(note: &str) -> String {
 fn entry(item: &Item) -> Option<String> {
     let text = keep_start(item.text.trim(), MAX_ENTRY);
     match item.kind {
-        ItemKind::User => Some(match item.pictures.len() {
-            0 => format!("User: {text}"),
-            n => format!(
-                "User: {text}\n[with {n} pictures; you get the latest ones, if you can see pictures]"
-            ),
-        }),
+        ItemKind::User => {
+            let mut said = format!("User: {text}");
+            if !item.pictures.is_empty() {
+                let n = item.pictures.len();
+                said += &format!(
+                    "\n[with {n} pictures; you get the latest ones, if you can see pictures]"
+                );
+            }
+            for file in &item.files {
+                said += &format!("\n[with the file F{} {}]", file.id, file.name);
+            }
+            Some(said)
+        }
         ItemKind::Text => Some(format!("Assistant: {text}")),
         ItemKind::Note => Some(format!("({text})")),
         ItemKind::Member => item.member.as_ref().map(|m| {
@@ -74,6 +82,21 @@ fn entry(item: &Item) -> Option<String> {
         ItemKind::Tool => item.tool.as_ref().and_then(tool_entry),
         ItemKind::Error => None,
     }
+}
+
+/// For one who is asked something about it: the whole of a conversation, or its latest part.
+pub fn record(items: &[Item]) -> String {
+    let (mut room, mut kept) = (MAX, vec![]);
+    for entry in items.iter().rev().filter_map(entry) {
+        if entry.len() > room {
+            kept.push("[what came before is left out]".to_owned());
+            break;
+        }
+        room -= entry.len();
+        kept.push(entry);
+    }
+    kept.reverse();
+    kept.join("\n\n")
 }
 
 /// The user's message, after the record of what the agent missed, if it missed anything.

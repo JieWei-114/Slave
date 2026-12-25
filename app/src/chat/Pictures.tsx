@@ -1,36 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 
-const PictureIcon = () => (
-  <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" aria-hidden>
-    <rect x="1.5" y="2.5" width="13" height="11" rx="2" />
-    <circle cx="5.5" cy="6" r="1.2" />
-    <path d="m2 12 4-3.5 2.5 2 3-3 3 3" />
-  </svg>
-);
-
-export function PictureButton({ onAdd }: { onAdd: (files: File[]) => void }) {
-  const input = useRef<HTMLInputElement>(null);
-  return (
-    <>
-      <input
-        ref={input}
-        type="file"
-        accept="image/*"
-        multiple
-        hidden
-        onChange={(e) => {
-          onAdd([...(e.target.files ?? [])]);
-          // the same one may be chosen again
-          e.target.value = '';
-        }}
-      />
-      <button type="button" className="mic" title="Add pictures. You can also paste them, or drop them here" aria-label="Add pictures" onClick={() => input.current?.click()}>
-        <PictureIcon />
-      </button>
-    </>
-  );
-}
-
 /** Those of the message being written. */
 export function Chosen({ pictures, onRemove }: { pictures: string[]; onRemove: (at: number) => void }) {
   if (!pictures.length) return null;

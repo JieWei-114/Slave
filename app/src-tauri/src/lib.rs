@@ -5,6 +5,7 @@ pub mod agent;
 pub mod api;
 mod commands;
 pub mod config;
+pub mod connections;
 mod diff;
 pub mod exercises;
 mod handover;
@@ -15,7 +16,9 @@ pub mod rules;
 pub mod runtime;
 pub mod schedule;
 pub mod store;
+pub mod teams;
 pub mod types;
+pub mod watch;
 
 /// Becomes one of Slave's own helper programs when this process was started as one. Called first
 /// in every `main`.

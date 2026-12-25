@@ -10,7 +10,7 @@ interface Props {
 
 /** Who does which work. Slave keeps to it whenever a chat has these agents as helpers. */
 export function RulesPage({ rules, agents, onSave }: Props) {
-  const { draft, setDraft, changed, undo } = useDraft(rules);
+  const { draft, setDraft, changed, undo } = useDraft('rules', rules);
   const edit = (at: number, rule: Rule) => setDraft(draft.with(at, rule));
 
   const pick = (label: string, value: string, set: (id: string) => void, none?: string, not?: string) => (

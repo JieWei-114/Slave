@@ -13,6 +13,7 @@ use tokio::sync::mpsc;
 /// Writes its arguments to `args`, then acts on what the message says.
 const AGENT: &str = r#"#!/bin/sh
 echo "$@" >> args
+case "$*" in *--resume*) if [ -f forgotten ]; then [ -f slow ] && sleep 1; echo "No conversation found" >&2; exit 1; fi ;; esac
 echo '{"type":"system","subtype":"init","session_id":"s1"}'
 n=0
 while read -r line; do
@@ -26,6 +27,8 @@ while read -r line; do
     *'"interrupt"'*) ;;
     *please-run*) n=$((n+1))
       echo '{"type":"control_request","request_id":"r'$$-$n'","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"t'$$-$n'","input":{"command":"make test"}}}' ;;
+    *edit-in*) echo '{"type":"control_request","request_id":"e'$$'","request":{"subtype":"can_use_tool","tool_name":"Write","tool_use_id":"e'$$'","input":{"file_path":"'"$PWD"'/in.txt","content":"x"}}}' ;;
+    *edit-out*) echo '{"type":"control_request","request_id":"o'$$'","request":{"subtype":"can_use_tool","tool_name":"Write","tool_use_id":"o'$$'","input":{"file_path":"'"$PWD"'/link/out.txt","content":"x"}}}' ;;
     *peek*) for f in ../closed/note ../data/config.json ../data/slave.db ok; do cat $f > /dev/null 2>&1 && echo "$f" >> seen; done
       echo end >> seen; echo '{"type":"result","subtype":"success"}' ;;
     *crash*) echo "out of cheese" >&2; exit 3 ;;
@@ -152,6 +155,109 @@ async fn an_agent_that_dies_says_why_and_the_next_message_resumes_it() {
     b.turn_end().await;
 
     assert!(b.file("args").lines().nth(1).unwrap().contains("--resume=s1"), "{}", b.file("args"));
+}
+
+#[tokio::test]
+async fn a_conversation_the_agent_lost_begins_anew_with_all_that_was_said() {
+    let mut b = bench(Duration::from_millis(100));
+    b.runtime.send(&b.chat, "hello alpha").unwrap();
+    b.turn_end().await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    std::fs::write(b.dir.path().join("project/forgotten"), "").unwrap();
+
+    b.runtime.send(&b.chat, "hello beta").unwrap();
+    b.turn_end().await;
+
+    let args = b.file("args");
+    let resumed: Vec<bool> = args.lines().map(|l| l.contains("--resume")).collect();
+    assert_eq!(resumed, [false, true, false]);
+    let told = b.file("got").lines().last().unwrap().to_owned();
+    assert!(told.contains("User: hello alpha"), "{told}");
+    assert_eq!(told.matches("hello beta").count(), 1, "{told}");
+    let (_, items, running) = b.runtime.open(&b.chat).unwrap();
+    assert!(!running && items.iter().all(|i| i.kind == ItemKind::User), "{items:?}");
+}
+
+#[tokio::test]
+async fn stopped_while_its_conversation_is_looked_for_it_does_not_begin_anew() {
+    let mut b = bench(Duration::from_millis(100));
+    b.runtime.send(&b.chat, "hello alpha").unwrap();
+    b.turn_end().await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    for file in ["forgotten", "slow"] {
+        std::fs::write(b.dir.path().join("project").join(file), "").unwrap();
+    }
+
+    b.runtime.send(&b.chat, "hello beta").unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    b.runtime.stop(&b.chat);
+    b.turn_end().await;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+
+    assert!(!b.file("got").contains("beta"), "{}", b.file("got"));
+    let (_, items, running) = b.runtime.open(&b.chat).unwrap();
+    assert!(!running && items.iter().all(|i| i.kind != ItemKind::Error), "{items:?}");
+}
+
+#[tokio::test]
+async fn a_picture_alone_reaches_an_agent_that_lost_its_conversation() {
+    let mut b = bench(Duration::from_millis(100));
+    b.runtime.send(&b.chat, "hello alpha").unwrap();
+    b.turn_end().await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    std::fs::write(b.dir.path().join("project/forgotten"), "").unwrap();
+    let picture = "data:image/png;base64,iVBORw0KGgo=".to_owned();
+
+    b.runtime.send_all(&b.chat, "", &[picture], &[]).await.unwrap();
+
+    for _ in 0..100 {
+        if b.file("got").lines().last().unwrap().contains("iVBORw0KGgo=") {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("{:?}", b.runtime.open(&b.chat).unwrap().1);
+}
+
+#[tokio::test]
+async fn edits_allowed_for_the_chat_are_those_that_land_in_the_project() {
+    let mut b = bench(LONG);
+    let outside = b.dir.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, b.dir.path().join("project/link")).unwrap();
+    b.runtime.send(&b.chat, "edit-in").unwrap();
+    let approval = b.asked().await;
+    b.runtime.decide(&b.chat, &approval, true, true);
+    b.turn_end().await;
+
+    b.runtime.send(&b.chat, "edit-in").unwrap();
+    b.turn_end().await;
+    b.runtime.send(&b.chat, "edit-out").unwrap();
+
+    assert!(b.asked().await.starts_with('o'), "a link leads out: that is asked");
+}
+
+#[tokio::test]
+async fn a_folder_stays_as_it_was_when_an_agent_still_works() {
+    let b = bench(LONG);
+    let project = b.dir.path().join("project").display().to_string();
+    b.runtime.send(&b.chat, "hang").unwrap();
+
+    assert!(b.runtime.set_folder(&project, Access::Local).is_err());
+
+    assert_eq!(b.runtime.access(&project).unwrap().0, Access::All);
+    b.runtime.shutdown();
+}
+
+#[tokio::test]
+async fn a_second_slave_does_not_open_the_same_data() {
+    let b = bench(LONG);
+    let data = b.dir.path().join("data");
+    let again = || Runtime::new(&data, Timing::default(), Box::new(|_| {}));
+
+    assert!(again().is_err_and(|e| e.contains("open already")));
+    b.runtime.shutdown();
+    assert!(again().is_ok());
 }
 
 #[tokio::test]
@@ -334,8 +440,8 @@ async fn a_picture_goes_to_the_agent_and_to_the_one_that_takes_over() {
     let picture = "data:image/png;base64,iVBORw0KGgo=".to_owned();
     let not_one = "data:text/html;base64,PGI+".to_owned();
 
-    assert!(b.runtime.send_with(&b.chat, "hello", &[not_one]).is_err());
-    b.runtime.send_with(&b.chat, "hello look", std::slice::from_ref(&picture)).unwrap();
+    assert!(b.runtime.send_all(&b.chat, "hello", &[not_one], &[]).await.is_err());
+    b.runtime.send_all(&b.chat, "hello look", std::slice::from_ref(&picture), &[]).await.unwrap();
     b.turn_end().await;
     b.runtime.switch(&b.chat, "b").unwrap();
     b.runtime.send(&b.chat, "hello again").unwrap();
@@ -350,4 +456,100 @@ async fn a_picture_goes_to_the_agent_and_to_the_one_that_takes_over() {
     assert!(b.runtime.picture(&b.chat, "../../config.json").is_err());
     b.runtime.delete(&b.chat).unwrap();
     assert!(b.runtime.picture(&b.chat, &name).is_err(), "it goes with its chat");
+}
+
+/// A stand-in for the part of Conduit that keeps files: what was asked of it, in order.
+async fn conduit() -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+    use axum::extract::Request;
+    use axum::response::Json;
+    use serde_json::json;
+    let asked = Arc::new(std::sync::Mutex::new(vec![]));
+    let log = asked.clone();
+    let answer = move |request: Request| {
+        let log = log.clone();
+        async move {
+            let key = request.headers().get("authorization").cloned();
+            if key.is_none_or(|k| k != "Bearer k3y") {
+                return (axum::http::StatusCode::UNAUTHORIZED, Json(json!({})));
+            }
+            let what = request.uri().path().rsplit('/').next().unwrap().to_owned();
+            let query = request.uri().query().unwrap_or_default().to_owned();
+            let body = axum::body::to_bytes(request.into_body(), 1 << 24).await.unwrap();
+            let body = String::from_utf8_lossy(&body).into_owned();
+            log.lock().unwrap().push(format!("{what} {query} {body}"));
+            let file = json!({ "id": 7, "name": "rent.txt", "pages": 1, "read": 1,
+                "state": "ready", "error": "", "shared": false });
+            let value = match what.as_str() {
+                "add" => json!({ "had": false, "file": file }),
+                "read" => json!([{ "file": file, "ref": "F7", "name": "rent.txt", "pages": 1,
+                    "given": [1], "whole": true, "text": body.contains("[7]").then_some("Rent is 900") }]),
+                _ => file,
+            };
+            (axum::http::StatusCode::OK, Json(json!({ "ok": true, "value": value })))
+        }
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let router = axum::Router::new().fallback(answer);
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    (url, asked)
+}
+
+#[tokio::test]
+async fn a_file_waits_for_conduit_goes_with_the_message_and_leaves_with_the_chat() {
+    let mut b = bench(LONG);
+    let key = "0b0e7a5e-6f0e-4b8e-9d61-3a1f6c1f2a10";
+    let held = b.dir.path().join("data/uploads").join(key);
+    let state = async |b: &Bench, file| {
+        serde_json::to_value(b.runtime.given(&b.chat, key, "rent.txt", file).await.unwrap())
+            .unwrap()
+    };
+    assert!(b.runtime.take_part("../../config.json", "", 0).is_err());
+    b.runtime.take_part(key, "UmVudCBp", 0).unwrap();
+    // the same part again: its answer was lost
+    b.runtime.take_part(key, "cyA5MDA=", 6).unwrap();
+    b.runtime.take_part(key, "cyA5MDA=", 6).unwrap();
+    assert_eq!(state(&b, None).await["state"], "key");
+    b.runtime.set_conduit_key("k3y").unwrap();
+    let set = |url: String| {
+        let mut config = (*b.runtime.config()).clone();
+        config.conduit.url = url;
+        b.runtime.set_config(config).unwrap();
+    };
+    set("http://127.0.0.1:9/mcp".into());
+    assert_eq!(state(&b, None).await["state"], "waiting", "Conduit is not open");
+    assert!(held.exists(), "it is kept until then");
+
+    let (url, asked) = conduit().await;
+    set(url);
+    let given = state(&b, None).await;
+    assert_eq!((&given["state"], &given["file"]["id"]), (&"ready".into(), &7.into()));
+    assert!(!held.exists(), "Conduit has it: there is one copy");
+    assert!(asked.lock().unwrap()[0].ends_with("name=rent.txt Rent is 900"));
+    assert_eq!(state(&b, None).await["state"], "ready", "asked again, as its answer was lost");
+
+    b.runtime.send_all(&b.chat, "hello how much", &[], &[7]).await.unwrap();
+    b.turn_end().await;
+    let got = b.file("got");
+    assert!(got.contains("F7 rent.txt (all of it)") && got.contains("Rent is 900"), "{got}");
+    let said = b.runtime.open(&b.chat).unwrap().1[0].clone();
+    assert_eq!((said.text.as_str(), said.files[0].name.as_str()), ("hello how much", "rent.txt"));
+
+    // this agent has no tool to look again, so the next question brings it along
+    b.runtime.send_all(&b.chat, "hello and the deposit", &[], &[]).await.unwrap();
+    b.turn_end().await;
+    assert_eq!(b.file("got").matches("Rent is 900").count(), 2);
+
+    b.runtime.keep_file(&b.chat, &said.id, 7).await.unwrap();
+    assert!(b.runtime.open(&b.chat).unwrap().1[0].files[0].kept);
+
+    let chat = b.chat.clone();
+    b.runtime.delete(&chat).unwrap();
+    for _ in 0..50 {
+        if asked.lock().unwrap().iter().any(|a| *a == format!("forget chat={chat} ")) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("Conduit was not told: {:?}", asked.lock().unwrap());
 }

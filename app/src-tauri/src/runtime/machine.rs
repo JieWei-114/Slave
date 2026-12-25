@@ -1,4 +1,4 @@
-//! What uses this Mac's memory, processor and disk: every process, under what it belongs to, with
+//! What uses this Mac's memory and processor: every process, under what it belongs to, with
 //! everything that runs AI apart. Memory is counted as Activity Monitor does: with what was moved
 //! out to disk, and with what a model holds for the graphics processor.
 
@@ -71,20 +71,6 @@ pub struct Machine {
     pub memory: Memory,
     pub cores: usize,
     pub groups: Vec<Group>,
-}
-
-#[derive(Serialize)]
-pub struct Stored {
-    pub name: String,
-    pub size: u64,
-}
-
-#[derive(Serialize)]
-pub struct Disk {
-    pub total: u64,
-    pub free: u64,
-    /// Models, and what the agents keep.
-    pub stored: Vec<Stored>,
 }
 
 /// When it was looked at last, and the processor time of each process then.
@@ -311,32 +297,6 @@ pub fn memory_now() -> Result<Memory, String> {
     memory.ok_or_else(|| "this Mac did not say how much memory is used".into())
 }
 
-/// What the files below take on the disk; links are not followed.
-fn taken(folder: &Path) -> u64 {
-    use std::os::unix::fs::MetadataExt;
-    let mut sum = 0;
-    let mut open = vec![folder.to_owned()];
-    while let Some(folder) = open.pop() {
-        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
-            let Ok(about) = entry.metadata() else { continue };
-            if about.is_dir() {
-                open.push(entry.path());
-            } else {
-                sum += about.blocks() * 512;
-            }
-        }
-    }
-    sum
-}
-
-/// What a model's versions take: its folder has links, the files lie together with all others'.
-fn linked(versions: &Path) -> u64 {
-    let folders = std::fs::read_dir(versions).into_iter().flatten().flatten();
-    let files = folders.filter_map(|f| std::fs::read_dir(f.path()).ok()).flatten().flatten();
-    let real: HashSet<PathBuf> = files.filter_map(|f| f.path().canonicalize().ok()).collect();
-    real.iter().filter_map(|f| std::fs::metadata(f).ok()).map(|about| about.len()).sum()
-}
-
 impl Runtime {
     fn own_processes(&self) -> Own {
         let slave = i32::try_from(std::process::id()).unwrap_or_default();
@@ -409,47 +369,13 @@ impl Runtime {
         })
     }
 
-    pub fn disk(&self) -> Result<Disk, String> {
-        let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-        let path = std::ffi::CString::new(home.as_os_str().as_encoded_bytes());
-        let path = path.map_err(|e| e.to_string())?;
-        // SAFETY: all of it is numbers, for which zero is a value
-        let mut about: libc::statfs = unsafe { std::mem::zeroed() };
-        // SAFETY: a text that ends with a zero, and the struct it fills
-        if unsafe { libc::statfs(path.as_ptr(), &raw mut about) } != 0 {
-            return Err(std::io::Error::last_os_error().to_string());
-        }
-        let block = u64::from(about.f_bsize);
-        let models = home.join(".cache/huggingface/hub");
-        let mut stored: Vec<Stored> = std::fs::read_dir(models)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|entry| {
-                let name = entry.file_name().into_string().ok()?;
-                let name = name.strip_prefix("models--")?.replace("--", "/");
-                Some(Stored {
-                    name: format!("Model: {name}"),
-                    size: linked(&entry.path().join("snapshots")),
-                })
-            })
-            .collect();
-        for (name, folder) in [
-            ("Ollama's models", home.join(".ollama/models")),
-            ("LM Studio's models", home.join(".lmstudio/models")),
-            ("Slave: chats, pictures, speech", self.data.clone()),
-            ("Claude Code: its records", home.join(".claude")),
-            ("Codex: its records", home.join(".codex")),
-        ] {
-            stored.push(Stored { name: name.into(), size: taken(&folder) });
-        }
-        stored.retain(|s| s.size > 1 << 20);
-        stored.sort_by_key(|s| std::cmp::Reverse(s.size));
-        Ok(Disk { total: about.f_blocks * block, free: about.f_bavail * block, stored })
-    }
-
     /// Ends what Slave started and does not use now. A chat goes on with its next message.
     pub fn free_memory(&self) -> usize {
+        self.end_idle() + usize::from(self.voice.rest())
+    }
+
+    /// Agents at rest begin anew with the next message.
+    pub(super) fn end_idle(&self) -> usize {
         let idle: Vec<_> = {
             let mut live = lock(&self.live);
             let ids: Vec<String> =
@@ -459,7 +385,7 @@ impl Runtime {
         for live in &idle {
             end(live.pid);
         }
-        idle.len() + usize::from(self.voice.rest())
+        idle.len()
     }
 }
 

@@ -21,7 +21,7 @@ const SESSION: &str = "mcp-session-id";
 /// A tool of Conduit may wait five minutes for something to happen.
 const PATIENCE: Duration = Duration::from_secs(330);
 /// What an agent has without the user's asking for all: each tool costs tokens in every chat.
-const NOTES: [&str; 14] = [
+const NOTES: [&str; 19] = [
     "briefing",
     "get",
     "note_list",
@@ -34,6 +34,11 @@ const NOTES: [&str; 14] = [
     "summary_write",
     "skill_list",
     "skill_get",
+    "source_list",
+    "source_read",
+    "web_search",
+    "web_read",
+    "web_check",
     "ask",
     "read_result",
 ];
@@ -54,6 +59,8 @@ struct Link {
     key: String,
     all: bool,
     folder: String,
+    /// Whose files it may read besides the user's knowledge.
+    chat: String,
     session: Mutex<Option<String>>,
     /// What the agent opened with, to open again when Conduit was started anew.
     opening: Mutex<Value>,
@@ -154,6 +161,9 @@ impl Link {
                 if name == "briefing" && params["arguments"]["folder"].is_null() {
                     params["arguments"]["folder"] = json!(self.folder);
                 }
+                if name == "source_read" {
+                    params["arguments"]["chat"] = json!(self.chat);
+                }
                 self.ask("tools/call", &params).await
             }
             other => Err(format!("unknown: {other}")),
@@ -169,6 +179,20 @@ impl Link {
     }
 }
 
+/// In a file that only the user may read; an empty one is taken away.
+pub(super) fn keep_secret(path: &std::path::Path, key: &str) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let failed = |e: std::io::Error| format!("{}: {e}", path.display());
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(failed(e)),
+        _ if key.is_empty() => return Ok(()),
+        _ => {}
+    }
+    let file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path);
+    file.and_then(|mut file| file.write_all(key.as_bytes())).map_err(failed)
+}
+
 impl Runtime {
     pub(super) fn conduit_key(&self) -> PathBuf {
         self.data.join("conduit-key")
@@ -176,27 +200,18 @@ impl Runtime {
 
     /// Kept in a file that only the user may read, and no agent; empty takes it away.
     pub fn set_conduit_key(&self, key: &str) -> Result<(), String> {
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
         let key = key.trim();
         let key = key.strip_prefix("Bearer ").unwrap_or(key);
         if !key.bytes().all(|b| b.is_ascii_graphic()) {
             return Err("this is not a key of Conduit".into());
         }
         let path = self.conduit_key();
-        let failed = |e: std::io::Error| format!("{}: {e}", path.display());
         // those at rest begin anew with the next message, with or without it
         self.free_memory();
-        match std::fs::remove_file(&path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(failed(e)),
-            _ if key.is_empty() => return Ok(()),
-            _ => {}
-        }
-        let file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path);
-        file.and_then(|mut file| file.write_all(key.as_bytes())).map_err(failed)
+        keep_secret(&path, key)
     }
 
-    fn conduit_link(&self, folder: &str) -> Result<Link, String> {
+    fn conduit_link(&self, chat: &str, folder: &str) -> Result<Link, String> {
         let config = self.config();
         let key = std::fs::read_to_string(self.conduit_key());
         // the key goes to this address and to no other it might point to
@@ -208,6 +223,7 @@ impl Runtime {
             key: key.map_err(|_| "Slave has no key for Conduit yet")?,
             all: config.conduit.all,
             folder: folder.into(),
+            chat: chat.into(),
             session: Mutex::default(),
             opening: Mutex::default(),
         })
@@ -216,7 +232,7 @@ impl Runtime {
     /// Whether it can be reached, and what an agent would get.
     pub async fn conduit(&self) -> State {
         let look = async {
-            let link = self.conduit_link("")?;
+            let link = self.conduit_link("", "")?;
             let hello = json!({ "protocolVersion": "2025-06-18", "capabilities": {} });
             link.open(&hello).await?;
             let tools = link.pass(&json!({ "method": "tools/list" })).await;
@@ -231,6 +247,68 @@ impl Runtime {
         }
     }
 
+    /// Whether Slave's own agent may read the user's notes. One that a
+    /// service runs sends on what it reads, as the agents of others do.
+    pub(super) fn notes_open(&self) -> bool {
+        self.config().conduit.on && self.conduit_key().exists()
+    }
+
+    /// Whether the local model may look things up on the web in this folder.
+    pub(super) fn web_open(&self, project: &str) -> Result<bool, String> {
+        Ok(self.notes_open() && self.config().conduit.web && !self.offline(project)?)
+    }
+
+    /// Uses one of the few tools of Conduit a local agent has; it has no network itself.
+    pub(super) async fn use_conduit(
+        &self,
+        chat: &str,
+        name: &str,
+        args: &Value,
+    ) -> Result<String, String> {
+        // looked at again each time: the folder may have been closed since
+        let folder = lock(&self.store).chat(chat)?.project;
+        let open = match name {
+            "web_search" | "web_read" | "web_check" => self.web_open(&folder)?,
+            "note_list" | "get" => self.notes_open(),
+            _ => false,
+        };
+        if !open {
+            return Err("this is closed to you here".into());
+        }
+        self.ask_conduit(chat, &folder, name, args).await
+    }
+
+    /// The user's own search, beside a chat: the same places the agents search.
+    pub async fn search_web(&self, words: &str) -> Result<Value, String> {
+        let found = self.ask_conduit("", "", "web_search", &json!({ "queries": [words] })).await?;
+        let found: Option<Value> = serde_json::from_str(&found).ok();
+        found
+            .filter(|found| found["hits"].is_array())
+            .ok_or_else(|| "Conduit gave no list of pages".into())
+    }
+
+    async fn ask_conduit(
+        &self,
+        chat: &str,
+        folder: &str,
+        name: &str,
+        args: &Value,
+    ) -> Result<String, String> {
+        let link = self.conduit_link(chat, folder)?;
+        link.open(&json!({ "protocolVersion": "2025-06-18", "capabilities": {} })).await?;
+        let request =
+            json!({ "method": "tools/call", "params": { "name": name, "arguments": args } });
+        let answer = link.pass(&request).await;
+        link.close().await;
+        let answer = answer?;
+        if let Some(problem) = answer["error"]["message"].as_str() {
+            return Err(problem.into());
+        }
+        let result = &answer["result"];
+        let text = result["content"][0]["text"].as_str().unwrap_or_default().to_owned();
+        if result["isError"] == true { Err(text) } else { Ok(text) }
+    }
+
     /// Passes on between an agent's tool and Conduit until the agent ends.
     pub(super) async fn serve_conduit(
         &self,
@@ -239,7 +317,7 @@ impl Runtime {
         mut to: OwnedWriteHalf,
     ) {
         let folder = lock(&self.store).chat(chat).map(|c| c.project).unwrap_or_default();
-        let link = self.conduit_link(&folder).map(Arc::new);
+        let link = self.conduit_link(chat, &folder).map(Arc::new);
         let (answers, mut outbox) = mpsc::unbounded_channel::<Value>();
         let out = tokio::spawn(async move {
             while let Some(answer) = outbox.recv().await {

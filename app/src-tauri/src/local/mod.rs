@@ -1,8 +1,10 @@
-//! Slave's own agent, for a model that runs on this machine. It is a process of its own, started
+//! Slave's own agent, for a model on this machine or one that a service runs. It is a process of its own, started
 //! inside the lock (see `lock`), and speaks with Slave in lines of JSON: `Input` in, `Step` out.
 
 mod chat;
+pub use chat::LOST;
 mod tools;
+mod web;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -20,8 +22,25 @@ pub const FLAG: &str = "--local-agent";
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Input {
-    Send(String),
-    Decide { approval: String, allow: bool },
+    /// What the relay to a service asks for; empty for a model on this machine.
+    Pass {
+        pass: String,
+        /// The model as the server names it; empty where it has but one.
+        model: String,
+    },
+    /// Pictures as data URLs.
+    Send {
+        text: String,
+        pictures: Vec<String>,
+    },
+    Decide {
+        approval: String,
+        allow: bool,
+    },
+    Conduit {
+        id: String,
+        found: Result<String, String>,
+    },
     Interrupt,
 }
 
@@ -36,6 +55,19 @@ pub struct Options {
     /// The most tokens the conversation may take.
     pub context: u64,
     pub thinking: bool,
+    pub role: String,
+    /// It may look things up: Slave does it, this process has no network.
+    pub web: bool,
+    /// It may read the user's notes and tasks in Conduit.
+    pub notes: bool,
+    /// As 2026-12-25.
+    pub today: String,
+    /// The model is one of a service, reached by way of a relay in Slave.
+    pub service: bool,
+    #[serde(skip)]
+    pub pass: String,
+    #[serde(skip)]
+    pub served: String,
 }
 
 /// Becomes the agent when this process was started as one.
@@ -89,16 +121,24 @@ enum Halt {
 }
 
 const MAX_STEPS: usize = 60;
-const RULES: &str = "You are a coding agent working in the user's project folder on their Mac. \
-You have no internet: use what is on this machine and what you know, and say so when you are not sure.\n\
+const RULES: &str = "You are an assistant working in the user's project folder on their Mac, on code \
+and on whatever else they ask.\n\
 - Look before you change: search and read the code involved, then make the smallest change that does it.\n\
 - edit_file needs `old` copied exactly from the file, long enough to occur once.\n\
 - After a change, run the project's tests or build to check it. Read the errors and fix them.\n\
 - The user approves every edit and command. When they refuse one, stop and ask what they want.\n\
 - Never claim something works without having run it. Answer briefly, in the user's language.";
 
+/// How often an answer from the web is sent back for its evidence.
+const MOST_CORRECTIONS: usize = 2;
+
+const NO_WEB: &str = "You have no internet: use what is on this machine and what you know, and say \
+so when you are not sure.";
+
 struct Agent {
     options: Options,
+    /// What was read on the web in this turn, and the addresses it may open.
+    looked: web::Looked,
     input: mpsc::UnboundedReceiver<Input>,
     messages: Vec<Value>,
     usage: Usage,
@@ -107,26 +147,42 @@ struct Agent {
 impl Agent {
     fn open(options: Options, input: mpsc::UnboundedReceiver<Input>) -> Result<Self, String> {
         let path = &options.history;
+        let rules = json!({ "role": "system", "content": system(&options) });
         let messages = if options.resume && path.exists() {
             let text = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-            serde_json::from_slice(&text).map_err(|e| format!("{}: {e}", path.display()))?
+            let mut kept: Vec<Value> =
+                serde_json::from_slice(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+            // as they are now: the role may have changed since
+            if let Some(first) = kept.first_mut() {
+                *first = rules;
+            }
+            kept
         } else {
-            vec![json!({ "role": "system", "content": system(&options.project) })]
+            vec![rules]
         };
         let usage = Usage {
             model: Some(options.name.clone()),
             context_window: Some(options.context),
             ..Usage::default()
         };
-        Ok(Self { options, input, messages, usage })
+        Ok(Self { options, input, messages, usage, looked: web::Looked::default() })
     }
 
     async fn serve(mut self) -> Result<(), String> {
         emit(&Step::Session("local".into()));
         emit(&Step::Usage(self.usage.clone()));
         while let Some(order) = self.input.recv().await {
-            let Input::Send(text) = order else { continue };
-            self.messages.push(json!({ "role": "user", "content": text }));
+            let (text, pictures) = match order {
+                Input::Send { text, pictures } => (text, pictures),
+                Input::Pass { pass, model } => {
+                    self.options.pass = pass;
+                    self.options.served = model;
+                    continue;
+                }
+                _ => continue,
+            };
+            self.looked.begin(&text);
+            self.messages.push(json!({ "role": "user", "content": shown(&text, &pictures) }));
             let end = self.turn().await;
             self.save()?;
             match end {
@@ -152,17 +208,31 @@ impl Agent {
         self.wait_for_model().await?;
         let mut last = (Value::Null, 0);
         let mut unreadable = 0;
+        let (mut corrected, mut rewrite) = (0, None);
         for _ in 0..MAX_STEPS {
-            if self.usage.context_used.unwrap_or(0) > self.options.context * 3 / 4 {
+            // what the last tools brought is not in the count yet
+            let used = self.usage.context_used.unwrap_or(0).max(size(&self.messages));
+            if used > self.options.context * 3 / 4 {
                 shorten(&mut self.messages, self.options.context);
             }
-            let answer = self.ask_model().await?;
+            let (id, answer) = self.ask_model(rewrite.as_deref()).await?;
             let calls = answer["tool_calls"].as_array().cloned().unwrap_or_default();
             let silent = answer["content"].as_str().is_none_or(|t| t.trim().is_empty());
             self.messages.push(answer);
             if calls.is_empty() {
                 if !silent {
-                    return Ok(());
+                    let text = self.messages.last().and_then(|m| m["content"].as_str());
+                    let text = text.unwrap_or_default().to_owned();
+                    match self.evidence(&text, corrected < MOST_CORRECTIONS).await? {
+                        Some(faults) => {
+                            corrected += 1;
+                            // the better answer takes the place of this one
+                            rewrite = Some(id);
+                            self.messages.push(json!({ "role": "user", "content": faults }));
+                            continue;
+                        }
+                        None => return Ok(()),
+                    }
                 }
                 // the server drops a tool call it cannot read, and leaves nothing
                 unreadable += 1;
@@ -174,7 +244,7 @@ impl Agent {
                 continue;
             }
             for (n, call) in calls.iter().enumerate() {
-                let same = &call["function"] == &last.0;
+                let same = call["function"] == last.0;
                 last = (call["function"].clone(), if same { last.1 + 1 } else { 1 });
                 if last.1 > 4 {
                     self.skip(&calls[n..], "not run: repeated");
@@ -220,7 +290,7 @@ impl Agent {
         let port = self.options.port;
         let ready = async {
             for tried in 0..1200 {
-                if chat::healthy(port).await {
+                if chat::healthy(port, &self.options.pass).await {
                     return Ok(());
                 }
                 if tried == 2 {
@@ -236,29 +306,140 @@ impl Agent {
         }
     }
 
-    async fn ask_model(&mut self) -> Result<Value, Halt> {
-        let request = json!({
-            "messages": self.messages,
-            "tools": tools::definitions(),
-            "stream": true,
-            "stream_options": { "include_usage": true },
-            "max_tokens": 8192,
-            "temperature": 0.6, "top_p": 0.95, "top_k": 20,
-            // kept, so what the model already read stays the same and is not read again
-            "chat_template_kwargs": {
-                "enable_thinking": self.options.thinking, "preserve_thinking": true
+    /// Looks up whether the quotes of an answer from the web stand on their pages. Gives what is
+    /// wrong, for the model; the user sees the outcome when it is the last word.
+    async fn evidence(&mut self, answer: &str, again: bool) -> Result<Option<String>, Halt> {
+        if !self.looked.read_any() {
+            return Ok(None);
+        }
+        let quotes = web::quotes(answer);
+        if quotes.is_empty() {
+            if again {
+                return Ok(Some(web::NO_QUOTES.into()));
             }
-        });
-        let mut answer = chat::Answer::default();
+            let what = "Evidence: this answer names none".into();
+            emit(&Step::Item(web::card(what, None, false)));
+            return Ok(None);
+        }
+        emit(&Step::Status("Checking the evidence…".into()));
+        let args = json!({ "quotes": quotes });
+        let found = match self.look("web_check", args).await? {
+            Ok(text) => serde_json::from_str::<Value>(&text).unwrap_or_default(),
+            Err(e) => {
+                emit(&Step::Item(web::card(
+                    "Evidence: it could not be checked".into(),
+                    Some(e),
+                    false,
+                )));
+                return Ok(None);
+            }
+        };
+        let (all, wrong, listed) = web::verdict(&found);
+        let numbers = self.looked.unread_numbers(answer);
+        let good = all > 0 && wrong.is_empty() && numbers.is_empty();
+        if !good && again {
+            return Ok(Some(web::faults(&wrong, &numbers)));
+        }
+        let mut what =
+            format!("Evidence: {} of {all} quotes stand on their pages", all - wrong.len());
+        if !numbers.is_empty() {
+            what.push_str(&format!(". On no page it read: {}", numbers.join(", ")));
+        }
+        emit(&Step::Item(web::card(what, Some(listed), good)));
+        Ok(None)
+    }
+
+    /// Has Slave use a tool of Conduit, and waits for what comes of it.
+    async fn look(&mut self, name: &str, args: Value) -> Result<Result<String, String>, Halt> {
         let id = uuid::Uuid::new_v4().to_string();
-        let asked = chat::ask(self.options.port, &request, &mut answer, |piece| match piece {
-            chat::Piece::Text(text) => emit(&Step::Delta { id: id.clone(), text }),
-            chat::Piece::Status(status) => emit(&Step::Status(status)),
+        emit(&Step::Conduit { id: id.clone(), name: name.into(), args });
+        loop {
+            match self.input.recv().await {
+                None => return Err(Halt::Closed),
+                Some(Input::Interrupt) => return Err(Halt::Stopped),
+                Some(Input::Conduit { id: of, found }) if of == id => return Ok(found),
+                Some(_) => {}
+            }
+        }
+    }
+
+    async fn use_conduit(&mut self, name: &str, args: Value) -> Result<String, Halt> {
+        if let Err(problem) = self.looked.may(name, &args) {
+            return Ok(format!("Error: {problem}"));
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        let mut tool = web::shown(name, &args);
+        emit(&Step::Item(Item::tool(&id, tool.clone())));
+        let found = self.look(name, args).await?;
+        tool.status = if found.is_ok() { ToolStatus::Done } else { ToolStatus::Failed };
+        let told = match found {
+            Ok(text) => {
+                self.looked.saw(name, &text);
+                tool.output = Some(web::for_user(name, &text));
+                text
+            }
+            Err(e) => {
+                self.looked.failed(name);
+                tool.output = Some(e.clone());
+                format!("Error: {e}")
+            }
+        };
+        emit(&Step::Item(Item::tool(&id, tool)));
+        Ok(told)
+    }
+
+    /// `rewrite`: the item this answer takes the place of, once it is there as a whole.
+    async fn ask_model(&mut self, rewrite: Option<&str>) -> Result<(String, Value), Halt> {
+        let mut request = json!({
+            "messages": self.messages,
+            "tools": tools::definitions(self.options.web, self.options.notes),
+            "stream": true,
+            "stream_options": { "include_usage": true }
         });
+        // some services refuse what they do not know, and each model has its own best settings
+        let more = if self.options.service {
+            json!({})
+        } else {
+            json!({
+                "max_tokens": 8192,
+                "temperature": 0.6, "top_p": 0.95, "top_k": 20,
+                // kept, so what the model already read stays the same and is not read again
+                "chat_template_kwargs": {
+                    "enable_thinking": self.options.thinking, "preserve_thinking": true
+                }
+            })
+        };
+        if !self.options.served.is_empty() {
+            request["model"] = json!(self.options.served);
+        }
+        if let (Some(request), Value::Object(more)) = (request.as_object_mut(), more) {
+            request.extend(more);
+        }
+        let mut answer = chat::Answer::default();
+        let mut id = uuid::Uuid::new_v4().to_string();
+        if rewrite.is_some() {
+            emit(&Step::Status("Correcting the answer…".into()));
+        }
+        let asked =
+            chat::ask(self.options.port, &self.options.pass, &request, &mut answer, |piece| {
+                match piece {
+                    chat::Piece::Text(_) if rewrite.is_some() => {}
+                    chat::Piece::Text(text) => emit(&Step::Delta { id: id.clone(), text }),
+                    chat::Piece::Status(status) => emit(&Step::Status(status)),
+                }
+            });
         let end = tokio::select! {
             done = asked => done.map_err(Halt::Failed),
             halt = Self::halted(&mut self.input) => Err(halt),
         };
+        if let (Some(old), Err(_)) = (rewrite, &end) {
+            // half a correction does not replace a whole answer
+            emit(&Step::Status(String::new()));
+            answer.text.clear();
+            id = old.into();
+        } else if let (Some(old), true) = (rewrite, answer.calls.is_empty()) {
+            id = old.into();
+        }
         let text = answer.text.trim();
         if !text.is_empty() {
             emit(&Step::Item(Item::text(&id, ItemKind::Text, text)));
@@ -276,13 +457,18 @@ impl Agent {
             emit(&Step::Spent(answer.spent));
         }
         let mut message = json!({ "role": "assistant", "content": answer.text });
-        if !answer.reasoning.is_empty() {
-            message["reasoning_content"] = json!(answer.reasoning);
+        if !answer.details.is_empty() {
+            message["reasoning_details"] = json!(answer.details);
+        } else if !answer.reasoning.is_empty() {
+            // mlx-lm wants it back under another name than it gives it; services under their own
+            let name =
+                if self.options.service { &*answer.reasoning_as } else { "reasoning_content" };
+            message[name] = json!(answer.reasoning);
         }
         if !answer.calls.is_empty() {
             message["tool_calls"] = json!(answer.calls);
         }
-        Ok(message)
+        Ok((id, message))
     }
 
     /// Runs one tool, asking the user first when it changes something or leaves the project.
@@ -292,6 +478,10 @@ impl Agent {
             Value::String(text) => serde_json::from_str(text).unwrap_or(Value::Null),
             other => other.clone(),
         };
+        let its = |on: bool, tools: [&str; 2]| on && tools.contains(&name);
+        if its(self.options.web, web::TOOLS) || its(self.options.notes, web::NOTES) {
+            return self.use_conduit(name, args).await;
+        }
         let plan = match tools::plan(&self.options.project, name, &args) {
             Ok(plan) => plan,
             Err(problem) => return Ok(format!("Error: {problem}")),
@@ -342,19 +532,45 @@ fn finish(id: &str, mut tool: Tool, done: tools::Done) -> String {
     done.told
 }
 
-fn system(project: &Path) -> String {
+fn system(options: &Options) -> String {
+    let project: &Path = &options.project;
     let guide = ["AGENTS.md", "CLAUDE.md"]
         .iter()
         .find_map(|name| std::fs::read_to_string(project.join(name)).ok())
         .map(|text| text.chars().take(6000).collect::<String>())
         .map(|text| format!("\n\nThe project's own guide:\n{text}"))
         .unwrap_or_default();
-    format!("{RULES}\nThe project is {}.{guide}", project.display())
+    let role = if options.role.is_empty() {
+        String::new()
+    } else {
+        format!("\n\nYour role, as the user set it:\n{}", options.role)
+    };
+    let web = if options.web { web::rules(&options.today) } else { NO_WEB.into() };
+    let notes = if options.notes { web::HOW_NOTES } else { "" };
+    format!("{RULES}\n\n{web}\n\n{notes}The project is {}.{role}{guide}", project.display())
+}
+
+/// A message as the model gets it.
+fn shown(text: &str, pictures: &[String]) -> Value {
+    if pictures.is_empty() {
+        return json!(text);
+    }
+    let picture = |url| json!({ "type": "image_url", "image_url": { "url": url } });
+    let mut parts: Vec<Value> = pictures.iter().map(picture).collect();
+    parts.push(json!({ "type": "text", "text": text }));
+    json!(parts)
 }
 
 fn size(messages: &[Value]) -> u64 {
-    // about three characters a token, in code
-    messages.iter().map(|m| m.to_string().chars().count() as u64 / 3).sum()
+    // about three characters a token, in code; a picture takes 1,600 however it is written
+    let one = |m: &Value| match m["content"].as_array() {
+        Some(parts) => parts
+            .iter()
+            .map(|p| p["text"].as_str().map_or(1_600, |t| t.chars().count() as u64 / 3))
+            .sum(),
+        None => m.to_string().chars().count() as u64 / 3,
+    };
+    messages.iter().map(one).sum()
 }
 
 /// Makes room: old results and old thoughts first, then whole steps. The rules, the first request
@@ -364,7 +580,13 @@ fn shorten(messages: &mut Vec<Value>, context: u64) {
     let old = messages.len().saturating_sub(LATEST);
     for message in &mut messages[..old] {
         if let Some(fields) = message.as_object_mut() {
-            fields.remove("reasoning_content");
+            for name in ["reasoning_content", "reasoning", "reasoning_details"] {
+                fields.remove(name);
+            }
+        }
+        if let Some(parts) = message["content"].as_array() {
+            let text = parts.iter().find_map(|p| p["text"].as_str()).unwrap_or_default();
+            message["content"] = json!(format!("(a picture that is no longer shown)\n{text}"));
         }
         if message["role"] == "tool" {
             let text = message["content"].as_str().unwrap_or_default();
@@ -387,6 +609,19 @@ fn shorten(messages: &mut Vec<Value>, context: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_old_picture_makes_room_and_its_words_stay() {
+        let url = format!("data:image/png;base64,{}", "A".repeat(3_000_000));
+        let mut messages = vec![json!({"role": "user", "content": shown("WHAT IS IT", &[url])})];
+        messages.extend((0..8).map(|n| json!({"role": "assistant", "content": n.to_string()})));
+
+        let before = size(&messages);
+        shorten(&mut messages, 32_768);
+
+        assert!((1_600..2_000).contains(&before), "it is not counted by its letters: {before}");
+        assert_eq!(messages[0]["content"], "(a picture that is no longer shown)\nWHAT IS IT");
+    }
 
     #[test]
     fn making_room_keeps_the_rules_the_request_and_whole_steps() {

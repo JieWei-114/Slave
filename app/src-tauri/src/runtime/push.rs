@@ -57,7 +57,8 @@ pub(super) struct Push {
     /// Questions the phone was told of.
     told: Mutex<HashSet<String>>,
     began: Mutex<HashMap<String, Instant>>,
-    ended: Mutex<Vec<String>>,
+    /// Chats whose work is over, and since when.
+    ended: Mutex<Vec<(String, Instant)>>,
 }
 
 impl Push {
@@ -67,7 +68,7 @@ impl Push {
         if running {
             began.insert(notice.chat.clone(), Instant::now());
         } else if began.remove(&notice.chat).is_some_and(|at| at.elapsed() >= LONG) {
-            lock(&self.ended).push(notice.chat.clone());
+            lock(&self.ended).push((notice.chat.clone(), Instant::now()));
         }
     }
 }
@@ -221,16 +222,19 @@ impl Runtime {
     }
 
     /// What the phone is to be told now, each thing once. Nothing while the user is at the Mac: a
-    /// question waits until they are not, an answer they have seen.
+    /// question waits until they are not, and so does an answer that came after they had left.
     pub fn news(&self, untouched: Duration) -> Result<Vec<News>, String> {
-        let ended = std::mem::take(&mut *lock(&self.push.ended));
         let waiting = self.at_work()?.waiting;
         let id = |w: &super::phone::Waiting| format!("{} {}", w.chat, w.item.id);
         let mut told = lock(&self.push.told);
         told.retain(|old| waiting.iter().any(|w| id(w) == *old));
+        let mut ended = lock(&self.push.ended);
+        // one that came while they were there, they have seen
+        ended.retain(|(_, at)| untouched >= at.elapsed());
         if untouched < AWAY {
             return Ok(vec![]);
         }
+        let ended = std::mem::take(&mut *ended);
         let mut news: Vec<News> = vec![];
         for w in &waiting {
             if !told.insert(id(w)) {
@@ -248,7 +252,7 @@ impl Runtime {
             news.push(News { title: w.title.clone(), body, chat: w.top.clone() });
         }
         let config = self.config();
-        for id in ended {
+        for (id, _) in ended {
             // deleted, or an exercise
             let Ok(chat) = lock(&self.store).chat(&id) else { continue };
             if chat.parent.is_some() || self.is_exam(&chat.project) {
@@ -273,6 +277,19 @@ impl Runtime {
                 let (runtime, news) = (self.clone(), news.clone());
                 tokio::spawn(async move { runtime.tell_phone(&phone, &address, &news).await });
             }
+        }
+        Ok(())
+    }
+
+    /// Something the user is to know now, wherever they are: at the Mac, that tells them.
+    pub(super) fn tell_away(self: &Arc<Self>, news: &News) -> Result<(), String> {
+        let addresses = self.addresses()?;
+        if addresses.is_empty() || !self.wanted()?.on || untouched() < AWAY {
+            return Ok(());
+        }
+        for (phone, address) in addresses {
+            let (runtime, news) = (self.clone(), news.clone());
+            tokio::spawn(async move { runtime.tell_phone(&phone, &address, &news).await });
         }
         Ok(())
     }

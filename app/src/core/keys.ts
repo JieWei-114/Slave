@@ -19,6 +19,7 @@ export const HERE: [name: string, keys: string][] = [
   ['Send', 'Return'],
   ['New line', '⇧ Return'],
   ['Commands and pages', '/'],
+  ['Ask another chat', '@'],
   ['Add a picture you copied', '⌘ V'],
   ['Drop what you are saying', 'Esc'],
   ['New chat in this folder', '⌘ N'],

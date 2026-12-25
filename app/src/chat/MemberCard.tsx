@@ -12,6 +12,8 @@ interface Props {
   /** Its steps, when they are known. */
   thread?: Thread;
   onOpen: (chat: string) => void;
+  /** Goes to the chat that was asked. */
+  onVisit?: (chat: string) => void;
   /** Each yes is for this one time only. */
   once?: boolean;
   /** The user takes what it changed, or leaves it. */
@@ -20,7 +22,7 @@ interface Props {
 }
 
 /** A helper at work: closed, it shows its task and whatever waits for the user. */
-export function MemberCard({ member, answer, thread, once, onOpen, onSettle, onDecide }: Props) {
+export function MemberCard({ member, answer, thread, once, onOpen, onVisit, onSettle, onDecide }: Props) {
   const [open, setOpen] = useState(false);
   const known = turnOf(thread, member.turn);
   const steps = (known ?? []).filter((i) => i.tool || i.kind === 'error');
@@ -70,10 +72,21 @@ export function MemberCard({ member, answer, thread, once, onOpen, onSettle, onD
           )}
         </div>
       )}
+      {open && member.given && (
+        <details className="given">
+          <summary>All it was told</summary>
+          <pre>{member.given}</pre>
+        </details>
+      )}
       {open && answer && (
         <div className="answer item text">
           <Answer text={answer} />
         </div>
+      )}
+      {open && member.elsewhere && onVisit && (
+        <footer>
+          <button onClick={() => onVisit(member.chat)}>Go to that chat</button>
+        </footer>
       )}
       {change && (open || change.review === 'waiting') && <ChangeCard change={change} onSettle={onSettle} />}
     </div>
