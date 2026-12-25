@@ -885,8 +885,10 @@ async fn looking_never_changes_files_and_changing_asks_and_takes_turns() {
 /// A git project with a commit, a change that is not in it, and a file git ignores.
 fn in_git(b: &Bench) {
     let git = |args: &str| {
-        let done = Command::new("git").arg("-C").arg(&b.project).args(args.split(' ')).output();
-        assert!(done.unwrap().status.success(), "{args}");
+        // or a commit leaves git at work in `.git`, with a lock file in it, after it has returned
+        let mut git = Command::new("git");
+        git.args(["-c", "maintenance.auto=false", "-C"]).arg(&b.project);
+        assert!(git.args(args.split(' ')).output().unwrap().status.success(), "{args}");
     };
     for (name, text) in [("f", "1\n"), ("g", "1\n"), (".gitignore", "installed\n")] {
         std::fs::write(b.path(name), text).unwrap();
@@ -967,7 +969,11 @@ async fn several_change_files_at_once_and_only_what_the_user_takes_comes_in() {
     assert_eq!(std::fs::read_to_string(b.path("f")).unwrap(), "x");
     assert_eq!(std::fs::read_to_string(b.path("g")).unwrap(), "not committed\n");
     assert!(std::fs::exists(b.path("mine")).unwrap() && !std::fs::exists(b.path("new")).unwrap());
-    assert!(repository == all_files(&b.project.join(".git")), "the repository was written to");
+    let now = all_files(&b.project.join(".git"));
+    let differ = repository.iter().filter(|f| !now.contains(f));
+    let differ: Vec<_> = differ.chain(now.iter().filter(|f| !repository.contains(f))).collect();
+    let differ: Vec<_> = differ.iter().map(|(path, _)| path).collect();
+    assert!(differ.is_empty(), "the repository was written to: {differ:?}");
     let left = std::fs::read_dir(b._dir.path().join("data/copies")).unwrap().count();
     assert_eq!(left, 1, "only what it takes to undo the one that was taken");
     let again = json!([{"agent": "cheap", "task": "remember", "follow_up": 1}]);
