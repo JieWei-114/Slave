@@ -2,12 +2,13 @@
 //! this machine. The work itself is done by `studio/studio.py`, one job at a time and a process
 //! each, off the network but for downloads; here is what there is, and what was done to it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -26,6 +27,8 @@ const GROWN: &str = include_str!("../../studio/grown.py");
 /// Changing it sets the programs up again.
 const PROGRAMS: &str = "mlx-lm==0.32.2";
 const MOST_TEXT: usize = 100 << 20;
+/// In a run's folder: the checkpoints after the one it goes on from, until there is a new one.
+const GIVEN_UP: &str = "given-up";
 /// How likely luck alone may be to make such a difference, for it to count.
 const LUCK: f64 = 0.01;
 
@@ -465,9 +468,31 @@ fn count(kind: SetKind, text: &str) -> Result<u64, String> {
     Ok(lines)
 }
 
-/// Every tenth is held back, at most 200: spread over the whole, whatever its order.
+/// What an example asks, however it is written: letter case and spaces make no other question.
+fn asks(line: &str) -> String {
+    let one: Value = serde_json::from_str(line).unwrap_or_default();
+    let mut asked: Vec<&str> = vec![];
+    if let Some(messages) = one["messages"].as_array() {
+        // all but the last answer: of a longer talk, only the same talk is the same question
+        let last = messages.iter().rposition(|m| m["role"] == "assistant");
+        let before = &messages[..last.filter(|at| *at > 0).unwrap_or(messages.len())];
+        asked.extend(before.iter().filter_map(|m| m["content"].as_str()));
+    } else {
+        asked.extend(one["prompt"].as_str().or(one["text"].as_str()));
+    }
+    if asked.is_empty() {
+        asked.push(line);
+    }
+    let words = |text: &&str| text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    asked.iter().map(words).collect::<Vec<_>>().join("\n")
+}
+
+/// Every tenth is held back, at most 200: spread over the whole, whatever its order. Of those that
+/// ask the same only the first counts: what was learned must not be what it is tested with.
 fn split(text: &str) -> (String, String, u64) {
-    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    let mut seen = HashSet::new();
+    let lines = text.lines().filter(|l| !l.trim().is_empty() && seen.insert(asks(l)));
+    let lines: Vec<&str> = lines.collect();
     let every = (lines.len() / 200).max(10);
     let (mut data, mut held, mut n) = (String::new(), String::new(), 0);
     for (at, line) in lines.iter().enumerate() {
@@ -551,6 +576,7 @@ impl Runtime {
         }
         self.with_all(|all| {
             for run in all.runs.iter_mut().filter(|r| r.state == State::Running) {
+                self.put_back(&run.id);
                 run.state = State::Stopped;
                 run.problem = "Slave was closed; go on from its last checkpoint".into();
             }
@@ -868,12 +894,46 @@ impl Runtime {
         Ok(Value::Null)
     }
 
+    pub(super) fn studio_goes_on(&self) -> Result<Option<String>, String> {
+        let Some(job) = lock(&self.studio.job).clone() else { return Ok(None) };
+        let about = &job.about;
+        Ok(Some(match job.kind {
+            "train" => {
+                let name = self.all()?.run(about)?.name.clone();
+                format!(
+                    "\u{201c}{name}\u{201d} is being trained; it stops at a checkpoint, from which it can go on"
+                )
+            }
+            "set_up" => "The model studio is being set up".into(),
+            "fetch" => format!("{about} is being downloaded"),
+            _ if about.is_empty() => "The model studio is at work".into(),
+            _ => format!("The model studio is at work on \u{201c}{about}\u{201d}"),
+        }))
+    }
+
+    /// Before Slave closes: what is trained puts down a checkpoint, if it can do so in this time.
+    pub fn end_training(&self, most: Duration) {
+        let Some(job) = lock(&self.studio.job).clone().filter(|job| job.kind == "train") else {
+            return;
+        };
+        job.ended.store(true, Ordering::Relaxed);
+        let _ = job.orders.send(json!({ "do": "stop" }));
+        let until = Instant::now() + most;
+        let ours = |now: &Option<Arc<Job>>| now.as_ref().is_some_and(|now| Arc::ptr_eq(now, &job));
+        while ours(&lock(&self.studio.job)) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     fn set_up_studio(self: &Arc<Self>) -> Result<(), String> {
         let hold = self.take_studio("set_up", "")?;
-        let runtime = self.clone();
+        let (runtime, work) = (self.clone(), hold.clone());
         *lock(&self.studio.step) = Some("Downloading the programs");
         self.go(hold, "is ready".into(), async move {
-            let done = runtime.download_studio().await;
+            let done = tokio::select! {
+                done = runtime.download_studio() => done,
+                () = work.job.end.notified() => Err("stopped".into()),
+            };
             *lock(&runtime.studio.step) = None;
             done
         });
@@ -1067,6 +1127,9 @@ impl Runtime {
             SetKind::Questions => (text.to_owned(), String::new(), 0),
             SetKind::Examples => split(text),
         };
+        // those that ask the same are not in it twice
+        let whole =
+            if kind == SetKind::Examples { data.lines().count() as u64 + kept } else { count };
         let id = new_id();
         let file = self.set_file(&id, false);
         let failed = |e: std::io::Error| format!("the set could not be kept: {e}");
@@ -1075,8 +1138,11 @@ impl Runtime {
         if kept > 0 {
             std::fs::write(self.set_file(&id, true), held).map_err(failed)?;
         }
-        let about = "from a file".into();
-        let set = Set { id, name, kind, at: now(), count: count - kept, held: kept, about };
+        let about = match count - whole {
+            0 => "from a file".into(),
+            left => format!("from a file; {left} that ask the same as another were left out"),
+        };
+        let set = Set { id, name, kind, at: now(), count: whole - kept, held: kept, about };
         self.with_all(|all| {
             all.sets.push(set);
             Ok(())
@@ -1233,19 +1299,53 @@ impl Runtime {
         let job = json!({ "do": "train", "spec": self.whole_spec(&all, &run)?,
             "out": self.run_home(id), "from": from });
         let hold = self.take_studio("train", id)?;
-        // of the way that is given up: they would stand among the new ones as if they were of them
-        for late in self.checkpoints(id).into_iter().filter(|s| *s > step) {
-            let late = self.run_home(id).join(format!("step-{late:07}"));
-            std::fs::remove_dir_all(late).map_err(|e| format!("a later checkpoint: {e}"))?;
-        }
-        self.with_run(id, |r| {
-            r.spec = run.spec;
-            r.state = State::Running;
-            r.problem.clear();
-            r.step = step;
-        })?;
+        let ready = self.set_aside(id, step).and_then(|()| {
+            self.with_run(id, |r| {
+                r.spec = run.spec;
+                r.state = State::Running;
+                r.problem.clear();
+                r.step = step;
+            })
+        });
+        ready.inspect_err(|_| self.put_back(id))?;
         self.follow(hold, id.into(), step, job);
         Ok(())
+    }
+
+    /// The checkpoints of the way that is given up: they would stand among the new ones as if they
+    /// were of them. They go for good once there is a new one.
+    fn set_aside(&self, id: &str, step: u64) -> Result<(), String> {
+        let late: Vec<u64> = self.checkpoints(id).into_iter().filter(|s| *s > step).collect();
+        if late.is_empty() {
+            return Ok(());
+        }
+        let (home, aside) = (self.run_home(id), self.run_home(id).join(GIVEN_UP));
+        let failed = |e: std::io::Error| format!("a later checkpoint: {e}");
+        std::fs::create_dir_all(&aside).map_err(failed)?;
+        // the log goes on with the new way
+        if home.join("log.jsonl").exists() {
+            std::fs::copy(home.join("log.jsonl"), aside.join("log.jsonl")).map_err(failed)?;
+        }
+        for late in late {
+            let name = format!("step-{late:07}");
+            std::fs::rename(home.join(&name), aside.join(&name)).map_err(failed)?;
+        }
+        Ok(())
+    }
+
+    /// The new way came to nothing before its first checkpoint: the run is as it was.
+    fn put_back(&self, id: &str) {
+        let (home, aside) = (self.run_home(id), self.run_home(id).join(GIVEN_UP));
+        let there = std::fs::read_dir(&aside).into_iter().flatten().flatten();
+        let moved = there.map(|e| std::fs::rename(e.path(), home.join(e.file_name())));
+        let moved: Result<Vec<()>, _> = moved.collect();
+        // what could not be moved stays, for the next start
+        if let Err(e) = moved.and_then(|_| match std::fs::remove_dir(&aside) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }) {
+            eprintln!("checkpoints of run {id} not put back: {e}");
+        }
     }
 
     /// Keeps what a run says, line by line.
@@ -1279,11 +1379,21 @@ impl Runtime {
                 reached.0 = said["step"].as_u64().unwrap_or(reached.0);
                 if said["kind"] == "saved" {
                     reached.1 = Some(said["best"].clone());
+                    // stopped before its first step, it puts down the one it went on from again
+                    if reached.0 > step {
+                        let _ = std::fs::remove_dir_all(home.join(GIVEN_UP));
+                    }
                 }
             };
             keep(&json!({ "kind": "begin", "step": step, "at": now() }));
             let end = runtime.run_studio(&work, job, keep).await;
-            let (reached, best) = lock(&reached).clone();
+            let (mut reached, mut best) = lock(&reached).clone();
+            if home.join(GIVEN_UP).exists() {
+                runtime.put_back(&id);
+                // the run's own may be one of those that are back
+                best = None;
+                reached = runtime.checkpoints(&id).last().copied().unwrap_or(reached);
+            }
             let stopped = work.job.ended.load(Ordering::Relaxed);
             runtime.with_run(&id, |run| {
                 run.step = reached;
@@ -1591,6 +1701,26 @@ mod tests {
         let text: String = (0..25).map(|n| format!("{n}\n")).collect();
         let (data, held, kept) = split(&text);
         assert_eq!((held.as_str(), kept, data.lines().count()), ("9\n19\n", 2, 23));
+    }
+
+    #[test]
+    fn what_asks_the_same_is_not_both_learned_and_held_back() {
+        let talk = |ask: &str, answer: &str| {
+            json!({ "messages": [{ "role": "user", "content": ask },
+                { "role": "assistant", "content": answer }] })
+            .to_string()
+        };
+        let lines: Vec<String> = (0..30)
+            .flat_map(|n| {
+                [talk(&format!("What is {n}?"), "a"), talk(&format!("what  is {n}?"), "b")]
+            })
+            .collect();
+
+        let (data, held, kept) = split(&lines.join("\n"));
+
+        let asked = |text: &str| text.lines().map(asks).collect::<HashSet<_>>();
+        assert_eq!((data.lines().count(), kept), (27, 3));
+        assert!(asked(&data).is_disjoint(&asked(&held)));
     }
 
     #[test]

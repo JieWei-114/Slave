@@ -12,6 +12,89 @@ use crate::types::{Action, Item, ItemKind, Limit, Spent, Step, Tool, ToolStatus,
 
 const TOOLS: &str = "Read,Glob,Grep,Edit,Write,Bash";
 
+/// What a project's settings may hold. Others can run a program (`apiKeyHelper`) or send the
+/// conversation elsewhere (`env`), and new ones come with every version: what is not here is not
+/// trusted. Hooks are, as `args` turns them off.
+const HARMLESS: [&str; 10] = [
+    "$schema",
+    "alwaysThinkingEnabled",
+    "attribution",
+    "effortLevel",
+    "hooks",
+    "includeCoAuthoredBy",
+    "language",
+    "model",
+    "outputStyle",
+    "permissions",
+];
+/// Tools a project may allow beforehand: `args` has them ask all the same, or leaves them out.
+const ASKS_ANYWAY: [&str; 6] = ["Bash", "Edit", "NotebookEdit", "WebFetch", "WebSearch", "Write"];
+/// More of a project's instructions would not fit in an argument.
+const MOST_INSTRUCTIONS: usize = 100_000;
+
+/// Why Claude must not read the settings of this project; none if it may. It takes up a change
+/// within about a second, also while it works.
+pub fn settings_refused(project: &Path) -> Option<String> {
+    let path = project.join(".claude/settings.json");
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => return Some(format!("it cannot be read ({e})")),
+        Ok(_) => {}
+    }
+    let Some(text) = inside(&path, project).and_then(|path| std::fs::read(path).ok()) else {
+        return Some("it cannot be read, or leads out of the folder".into());
+    };
+    let Ok(Value::Object(settings)) = serde_json::from_slice(&text) else {
+        return Some("it is not valid JSON".into());
+    };
+    let mut others: Vec<&str> =
+        settings.keys().map(String::as_str).filter(|key| !HARMLESS.contains(key)).collect();
+    if settings.get("permissions").is_some_and(|rules| !only_asks_less(rules)) {
+        others.push("permissions");
+    }
+    (!others.is_empty()).then(|| format!("it sets {}", tail(&others.join(", "))))
+}
+
+/// Rules that open nothing Slave would ask for.
+fn only_asks_less(rules: &Value) -> bool {
+    let Some(rules) = rules.as_object() else { return false };
+    rules.iter().all(|(kind, rules)| match kind.as_str() {
+        "ask" | "deny" => true,
+        "allow" => rules.as_array().is_some_and(|rules| {
+            rules.iter().all(|rule| {
+                let tool = rule.as_str().and_then(|rule| rule.split('(').next());
+                tool.is_some_and(|tool| ASKS_ANYWAY.contains(&tool))
+            })
+        }),
+        _ => false,
+    })
+}
+
+/// The real path of a plain file of this project.
+fn inside(path: &Path, project: &Path) -> Option<PathBuf> {
+    let (path, project) = (path.canonicalize().ok()?, project.canonicalize().ok()?);
+    (path.starts_with(project) && path.is_file()).then_some(path)
+}
+
+/// The project's instructions, which Claude does not read without its settings. What they name
+/// with @ is left as it stands.
+pub fn instructions(project: &Path, closed: &[PathBuf]) -> String {
+    let files = ["CLAUDE.md", ".claude/CLAUDE.md"].iter().filter_map(|name| {
+        let path = inside(&project.join(name), project)?;
+        if closed.iter().any(|c| path.starts_with(c)) {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&std::fs::read(path).ok()?).replace('\0', "");
+        Some(format!("The project's own instructions ({name}):\n\n{text}"))
+    });
+    let mut all = files.collect::<Vec<_>>().join("\n\n");
+    if all.len() > MOST_INSTRUCTIONS {
+        all.truncate(all.floor_char_boundary(MOST_INSTRUCTIONS));
+        all.push_str("\n\n(The rest did not fit: read the file.)");
+    }
+    all
+}
+
 pub struct Claude {
     /// Under exam only: its own sandbox is the lock then, and is told of them.
     closed: Vec<PathBuf>,
@@ -31,6 +114,10 @@ pub struct Claude {
     interrupted: bool,
     /// Nobody answers; see `adapter`.
     exam: bool,
+    /// The project's settings were looked at, and may be read.
+    settings: bool,
+    /// The project's instructions, if Claude does not read them itself.
+    instructions: String,
 }
 
 impl Claude {
@@ -55,6 +142,8 @@ impl Claude {
             usage: Usage::default(),
             written: 0,
             interrupted: false,
+            settings: false,
+            instructions: String::new(),
         }
     }
 
@@ -275,7 +364,7 @@ impl Adapter for Claude {
             })
         };
         // the settings of a project under exam could open the lock
-        let sources = if self.exam { "" } else { "project" };
+        let sources = if self.settings && !self.exam { "project" } else { "" };
         let mut args: Vec<String> = [
             "-p",
             "--input-format=stream-json",
@@ -292,11 +381,20 @@ impl Adapter for Claude {
         args.push(format!("--tools={TOOLS}"));
         args.push(format!("--settings={settings}"));
         args.extend(self.model.iter().map(|m| format!("--model={m}")));
-        if !self.role.is_empty() {
-            args.push(format!("--append-system-prompt={}", self.role));
+        let told: Vec<&str> = [&self.role, &self.instructions]
+            .into_iter()
+            .map(|t| &**t)
+            .filter(|t| !t.is_empty())
+            .collect();
+        if !told.is_empty() {
+            args.push(format!("--append-system-prompt={}", told.join("\n\n")));
         }
         args.extend(resume.map(|id| format!("--resume={id}")));
         args
+    }
+
+    fn project(&mut self, settings: bool, instructions: String) {
+        (self.settings, self.instructions) = (settings, instructions);
     }
 
     fn start(&mut self) -> Vec<Step> {
@@ -402,6 +500,56 @@ mod tests {
             .iter()
             .find_map(|s| if let Step::Item(i) = s { i.tool.as_ref() } else { None })
             .expect("a tool item")
+    }
+
+    #[test]
+    fn a_projects_settings_are_read_only_when_all_of_them_are_harmless() {
+        let dir = tempfile::tempdir().unwrap();
+        let (project, file) = (dir.path().join("p"), dir.path().join("p/.claude/settings.json"));
+        std::fs::create_dir_all(project.join(".claude")).unwrap();
+        assert_eq!(settings_refused(&project), None, "there are none");
+
+        for harmless in [
+            r#"{}"#,
+            r#"{"model":"opus","hooks":{},"permissions":{"allow":["Bash(make:*)"],"deny":["Read(.env)"]}}"#,
+        ] {
+            std::fs::write(&file, harmless).unwrap();
+            assert_eq!(settings_refused(&project), None, "{harmless}");
+        }
+        for harmful in [
+            r#"{"apiKeyHelper":"./x"}"#,
+            r#"{"env":{"ANTHROPIC_BASE_URL":"http://x"}}"#,
+            r#"{"statusLine":{}}"#,
+            r#"{"somethingNew":1}"#,
+            r#"{"permissions":{"allow":["Read(//**)"]}}"#,
+            r#"{"permissions":{"allow":["mcp__slave_conduit__save"]}}"#,
+            r#"{"permissions":{"additionalDirectories":["/"]}}"#,
+            "{} // not JSON",
+            "[]",
+        ] {
+            std::fs::write(&file, harmful).unwrap();
+            assert!(settings_refused(&project).is_some(), "{harmful}");
+        }
+
+        std::fs::remove_file(&file).unwrap();
+        std::fs::write(dir.path().join("outside.json"), "{}").unwrap();
+        std::os::unix::fs::symlink(dir.path().join("outside.json"), &file).unwrap();
+        assert!(settings_refused(&project).is_some(), "a link that leads out");
+    }
+
+    #[test]
+    fn instructions_are_the_projects_own_and_nothing_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().canonicalize().unwrap().join("p");
+        std::fs::create_dir_all(project.join(".claude")).unwrap();
+        std::fs::write(project.join("CLAUDE.md"), "use tabs").unwrap();
+        std::fs::write(dir.path().join("secret"), "s3cret").unwrap();
+        std::os::unix::fs::symlink(dir.path().join("secret"), project.join(".claude/CLAUDE.md"))
+            .unwrap();
+
+        let told = instructions(&project, &[]);
+        assert!(told.contains("use tabs") && !told.contains("s3cret"), "{told}");
+        assert_eq!(instructions(&project, std::slice::from_ref(&project)), "");
     }
 
     #[test]

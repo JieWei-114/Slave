@@ -169,6 +169,24 @@ class Studio(unittest.TestCase):
             self.assertIn(says, said[-1]["text"])
         self.assertFalse((self.at / "no").exists())
 
+    def test_quantized_experts_are_not_trained_whole(self):
+        old = make(self.at / "old", 4, model_type="qwen3_moe", num_experts=8, num_experts_per_tok=2, moe_intermediate_size=64, decoder_sparse_step=1, mlp_only_layers=[], norm_topk_prob=True)
+        rules = [dict(layers="all", parts=["up_proj", "down_proj"], do="train")]
+        said = self.job("train", fails=True, spec=self.spec(old, 2, rules=rules), out=str(self.at / "run"))
+        self.assertIn("is quantized", said[-1]["text"])
+
+    def test_a_question_asked_twice_is_not_both_learned_and_held_back(self):
+        asked = [{"question": q} for n in range(12) for q in (f"What is w{n}?", f"what  is W{n}?")]
+        (self.at / "asked.jsonl").write_text("\n".join(map(json.dumps, asked)))
+        out = self.at / "set"
+        self.job("write", model=str(make(self.at / "old")), questions=str(self.at / "asked.jsonl"), out=str(out), most=4)
+        learned, held = (
+            {" ".join(json.loads(line)["messages"][0]["content"].split()).lower() for line in (out / f"{name}.jsonl").read_text().splitlines()}
+            for name in ("data", "held")
+        )
+        self.assertTrue(learned and held)
+        self.assertFalse(learned & held)
+
     def test_what_a_4_bit_model_learned_is_still_there_when_it_is_a_model(self):
         spec = self.spec(make(self.at / "old", 4), 300)
         held = [s["hard"] for s in self.job("train", spec=spec, out=str(self.at / "run")) if s["kind"] == "held"]

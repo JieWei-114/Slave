@@ -191,8 +191,74 @@ async fn one_job_at_a_time_and_a_stopped_run_keeps_what_it_learned() {
     let on = json!({ "do": "go_on", "run": run, "step": 1, "steps": 5 });
     b.call(on).await.unwrap();
     assert!(!late.exists());
+    // stopped before a new step there is no other way yet
     b.call(json!({ "do": "stop" })).await.unwrap();
-    assert_eq!(b.idle().await["runs"][0]["saved"], json!([1]));
+    assert_eq!(b.idle().await["runs"][0]["saved"], json!([1, 7]));
+}
+
+#[tokio::test]
+async fn going_on_that_fails_at_its_start_loses_no_checkpoint() {
+    let mut b = bench();
+    let model = b.given().await;
+    let set = b.set("examples", json!({ "prompt": "a", "completion": "b" })).await;
+    let spec = json!({ "steps": 9, "rules": [] });
+    let train = json!({ "do": "train", "name": "First", "model": model, "set": set, "spec": spec });
+    let run = b.call(train).await.unwrap().as_str().unwrap().to_owned();
+    b.until(|s| s["job"]["progress"]["step"] == 1).await;
+    b.call(json!({ "do": "stop" })).await.unwrap();
+    b.idle().await;
+    let late = b.dir.path().join(format!("data/studio/runs/{run}/step-0000007"));
+    std::fs::create_dir(&late).unwrap();
+    std::fs::write(late.join("trained.safetensors"), "x").unwrap();
+    let log = b.runtime.studio_log(&run).unwrap();
+    let program = b.dir.path().join("data/studio/env/bin/python");
+    let fails = r#"#!/bin/sh
+echo '{"kind":"error","text":"too little memory"}'; exit 1"#;
+    std::fs::write(&program, fails).unwrap();
+
+    let on = json!({ "do": "go_on", "run": run, "step": 1, "steps": 12 });
+    b.call(on).await.unwrap();
+    let state = b.until(|s| s["job"].is_null()).await;
+
+    let one = &state["runs"][0];
+    assert_eq!((&one["state"], &one["problem"]), (&json!("failed"), &json!("too little memory")));
+    assert_eq!((&one["saved"], &one["step"]), (&json!([1, 7]), &json!(7)));
+    assert!(late.join("trained.safetensors").exists());
+    assert_eq!(b.runtime.studio_log(&run).unwrap(), log);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn closing_slave_names_what_is_trained_and_lets_it_put_down_a_checkpoint() {
+    let mut b = bench();
+    assert!(b.runtime.goes_on().unwrap().is_empty());
+    let model = b.given().await;
+    let set = b.set("examples", json!({ "prompt": "a", "completion": "b" })).await;
+    let spec = json!({ "steps": 9, "rules": [] });
+    let train = json!({ "do": "train", "name": "First", "model": model, "set": set, "spec": spec });
+    b.call(train).await.unwrap();
+    b.until(|s| s["job"]["progress"]["step"] == 1).await;
+    let going = b.runtime.goes_on().unwrap();
+    assert!(going.len() == 1 && going[0].contains("First"), "{going:?}");
+
+    b.runtime.end_training(Duration::from_secs(10));
+    b.runtime.shutdown();
+
+    let run = &b.runtime.studio().unwrap()["runs"][0];
+    assert_eq!((&run["state"], &run["saved"]), (&json!("stopped"), &json!([1])));
+}
+
+#[tokio::test]
+async fn setting_up_can_be_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let (runtime, notices) = open(&dir);
+    let mut b = Bench { runtime, notices, dir };
+    b.call(json!({ "do": "set_up" })).await.unwrap();
+
+    b.call(json!({ "do": "stop" })).await.unwrap();
+
+    // looking for uv and the network take longer than this
+    let free = tokio::time::timeout(Duration::from_millis(300), b.idle()).await;
+    assert!(free.is_ok(), "it goes on");
 }
 
 #[tokio::test]

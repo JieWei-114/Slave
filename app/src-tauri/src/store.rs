@@ -193,6 +193,40 @@ fn text(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
+/// The last one `open` brings the data to.
+const VERSION: i64 = 8;
+/// The folder of the copies from before a change. No agent may read it, as `slave.db` itself.
+pub const BEFORE: &str = "before";
+/// How many of them are kept.
+const COPIES: usize = 3;
+
+/// The data as it is, beside it, before it is changed for a new version. It must be possible: what
+/// goes wrong then could not be undone.
+fn keep_copy(db: &Connection, path: &Path, version: i64) -> Result<()> {
+    let failed =
+        |e: String| format!("The data could not be copied before it is brought up to date: {e}");
+    let folder = path.with_file_name(BEFORE);
+    let mut private = std::fs::DirBuilder::new();
+    std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
+    private.recursive(true).create(&folder).map_err(|e| failed(e.to_string()))?;
+    let at = crate::runtime::now();
+    let (part, kept) =
+        (folder.join(format!("{at}.part")), folder.join(format!("{at}-v{version}.db")));
+    let to = part.to_str().ok_or_else(|| failed("its folder has an odd name".into()))?;
+    db.execute("VACUUM INTO ?1", [to]).map_err(|e| failed(text(e)))?;
+    std::fs::rename(&part, &kept).map_err(|e| failed(e.to_string()))?;
+    let there = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path());
+    let (mut whole, half): (Vec<_>, Vec<_>) =
+        there.partition(|p| p.extension().is_some_and(|e| e == "db"));
+    // by the time in their names, which has one length
+    whole.sort_unstable();
+    whole.truncate(whole.len().saturating_sub(COPIES));
+    for file in half.into_iter().chain(whole) {
+        let _ = std::fs::remove_file(file);
+    }
+    Ok(())
+}
+
 const CHAT: &str =
     "SELECT id, title, project, agent, updated_at, usage, parent, team, spent FROM chats";
 
@@ -216,6 +250,17 @@ fn chat(row: &Row) -> rusqlite::Result<Chat> {
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         let db = Connection::open(path).map_err(text)?;
+        let before: i64 =
+            db.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(text)?;
+        if before > VERSION {
+            return Err("Its data was written by a newer Slave, which this one cannot read. Open the newer one, or install it again.".into());
+        }
+        let used: bool = db
+            .query_row("SELECT EXISTS (SELECT 1 FROM sqlite_schema)", [], |row| row.get(0))
+            .map_err(text)?;
+        if used && before < VERSION {
+            keep_copy(&db, path, before)?;
+        }
         db.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA foreign_keys = ON;
@@ -958,6 +1003,22 @@ impl Store {
         Ok(())
     }
 
+    /// The changes that wait for the user, each with its chat.
+    pub fn changes_waiting(&self) -> Result<Vec<(String, Item)>> {
+        let mut query = self
+            .0
+            .prepare(
+                "SELECT chat, body FROM items
+                 WHERE json_extract(body, '$.member.change.review') = 'waiting' ORDER BY seq",
+            )
+            .map_err(text)?;
+        let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).map_err(text)?;
+        let found: Vec<(String, String)> = rows.collect::<rusqlite::Result<_>>().map_err(text)?;
+        let read =
+            |(chat, body): (String, String)| Ok((chat, serde_json::from_str(&body).map_err(text)?));
+        found.into_iter().map(read).collect()
+    }
+
     pub fn items(&self, chat: &str) -> Result<Vec<Item>> {
         self.items_after(chat, &Place::default())
     }
@@ -1020,6 +1081,46 @@ mod tests {
 
         assert_eq!(spending.len(), 2);
         assert_eq!((spending[0].agent.as_str(), spending[0].spent), ("x", more + more));
+    }
+
+    #[test]
+    fn the_data_is_copied_before_it_is_changed_and_that_of_a_newer_slave_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("slave.db");
+        let copies = || {
+            let files = std::fs::read_dir(dir.path().join(BEFORE)).into_iter().flatten();
+            let mut all: Vec<_> = files.map(|e| e.unwrap().path()).collect();
+            all.sort();
+            all
+        };
+        drop(Store::open(&path).unwrap());
+        drop(Store::open(&path).unwrap());
+        assert!(copies().is_empty(), "there was nothing to change");
+        for n in 0..5 {
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch(&format!(
+                "DROP TABLE found; DROP TABLE sends; PRAGMA user_version = 7;
+                 INSERT INTO settings VALUES ('n{n}', '1');"
+            ))
+            .unwrap();
+            drop(db);
+            std::fs::create_dir_all(dir.path().join(BEFORE)).unwrap();
+            std::fs::write(dir.path().join(BEFORE).join("1.part"), "").unwrap();
+            drop(Store::open(&path).unwrap());
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+
+        assert_eq!(copies().len(), 3, "{:?}", copies());
+        let last = Connection::open(copies().last().unwrap()).unwrap();
+        let what = "SELECT (SELECT user_version FROM pragma_user_version), count(*) FROM settings";
+        let had: (i64, i64) = last.query_row(what, [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(had, (7, 5));
+
+        let db = Connection::open(&path).unwrap();
+        db.pragma_update(None, "user_version", VERSION + 1).unwrap();
+        drop(db);
+        assert!(Store::open(&path).err().unwrap().contains("newer Slave"));
+        assert_eq!(copies().len(), 3);
     }
 
     #[test]

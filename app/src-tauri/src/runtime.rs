@@ -8,6 +8,7 @@ pub use connect::UNKNOWN;
 mod copy;
 pub mod desk;
 pub mod disk;
+mod end;
 pub mod exam;
 pub mod extras;
 pub mod eyes;
@@ -40,21 +41,24 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{OnceCell, Semaphore, mpsc, oneshot};
 use tokio::time::Instant;
 
-use crate::agent::{self, Adapter, codex};
+use crate::agent::{self, Adapter, claude, codex};
 use crate::config::{Agent, AgentKind, Config};
 use crate::local::LOST;
 use crate::local::Options;
 use crate::model::{self, Server, Servers};
-use crate::store::{Chat, Place, Store};
+use crate::store::{BEFORE, Chat, Place, Store};
 use crate::types::{
-    Action, Change, ChatFile, Item, ItemKind, Spent, Step, Tool, ToolStatus, Usage,
+    Action, Change, ChatFile, Item, ItemKind, Review, Spent, Step, Tool, ToolStatus, Usage,
 };
 use crate::{handover, lock as offline_lock};
+use end::end;
 
 /// What the interface is told, as it happens.
 #[derive(Clone, Debug, Serialize)]
 pub struct Notice {
     pub chat: String,
+    /// Notices are numbered as they are told, so a snapshot can say which of them it holds.
+    pub n: u64,
     #[serde(flatten)]
     pub event: Event,
 }
@@ -106,6 +110,14 @@ pub enum Event {
 }
 
 type Sink = Box<dyn Fn(Notice) + Send + Sync>;
+
+/// A chat as it is, with the number of the last notice that is in it: later ones go on from here.
+pub struct Snapshot {
+    pub n: u64,
+    pub chat: Chat,
+    pub items: Vec<Item>,
+    pub running: bool,
+}
 
 #[derive(Clone, Copy)]
 pub struct Timing {
@@ -219,6 +231,9 @@ pub struct Runtime {
     live: Mutex<HashMap<String, Live>>,
     /// By chat: what its agent has said so far of an answer that is not whole.
     partial: Mutex<HashMap<String, Item>>,
+    /// The number of the last notice. Held until it is told, so they arrive in this order; taken
+    /// after `partial` where both are.
+    told_last: Mutex<u64>,
     /// What the user allowed for the rest of a chat. Kept in memory only: a restart asks again.
     allowed: Mutex<HashSet<(String, String)>>,
     path: OnceCell<OsString>,
@@ -232,6 +247,8 @@ pub struct Runtime {
     copies: Mutex<HashMap<String, PathBuf>>,
     /// By item: told what the user did with a change.
     reviews: Mutex<HashMap<String, oneshot::Sender<Change>>>,
+    /// The changes that wait for the user, each with its chat; none until they are asked for.
+    unsettled: Mutex<Option<Vec<(String, Item)>>>,
     /// Told when a helper's turn is over; dropped when its chat is deleted.
     ends: Mutex<HashMap<String, oneshot::Sender<()>>>,
     /// The helpers with a task, begun or still waiting for a place.
@@ -280,7 +297,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 
@@ -298,6 +315,8 @@ impl Runtime {
             store: Mutex::new(Store::open(&data.join("slave.db"))?),
             live: Mutex::default(),
             partial: Mutex::default(),
+            // higher than any before a restart: a phone's page may still know one of those
+            told_last: Mutex::new(now().unsigned_abs()),
             allowed: Mutex::default(),
             path: OnceCell::new(),
             team: team::Team::default(),
@@ -305,6 +324,7 @@ impl Runtime {
             changing: Mutex::default(),
             copies: Mutex::default(),
             reviews: Mutex::default(),
+            unsettled: Mutex::default(),
             ends: Mutex::default(),
             engaged: Arc::default(),
             asking: Mutex::default(),
@@ -402,6 +422,7 @@ impl Runtime {
         let mut closed: Vec<PathBuf> = self.config().closed().collect();
         let own = ["config.json", "slave.db", "slave.db-wal", "slave.db-shm"];
         closed.extend(own.map(|name| self.data.join(name)));
+        closed.push(self.data.join(BEFORE));
         closed.push(self.pictures());
         closed.push(self.uploads());
         closed.push(self.conduit_key());
@@ -474,12 +495,22 @@ impl Runtime {
 
     /// A chat, its items, and whether its agent is at work.
     pub fn open(&self, id: &str) -> Result<(Chat, Vec<Item>, bool), String> {
+        let Snapshot { chat, items, running, .. } = self.snapshot(id)?;
+        Ok((chat, items, running))
+    }
+
+    /// The same with its number. That is taken first, together with the unfinished answer: a piece
+    /// of text must not be told a second time, while an item or `running` may be.
+    pub fn snapshot(&self, id: &str) -> Result<Snapshot, String> {
+        let (n, partial) = {
+            let partial = lock(&self.partial);
+            (*lock(&self.told_last), partial.get(id).cloned())
+        };
         let running = self.busy(&lock(&self.live), id);
-        let partial = lock(&self.partial).get(id).cloned();
         let store = lock(&self.store);
         let mut items = store.items(id)?;
         items.extend(partial.filter(|p| items.iter().all(|i| i.id != p.id)));
-        Ok((store.chat(id)?, items, running))
+        Ok(Snapshot { n, chat: store.chat(id)?, items, running })
     }
 
     pub fn delete(self: &Arc<Self>, id: &str) -> Result<(), String> {
@@ -505,6 +536,9 @@ impl Runtime {
             let _ = std::fs::remove_dir_all(self.pictures().join(id));
         }
         lock(&self.allowed).retain(|(chat, _)| !all.contains(chat));
+        if let Some(waiting) = lock(&self.unsettled).as_mut() {
+            waiting.retain(|(chat, _)| !all.contains(chat));
+        }
         lock(&self.store).delete_chat(id)
     }
 
@@ -745,6 +779,7 @@ impl Runtime {
                 conduit,
                 hands: hands && !agent.uses.is_empty(),
                 extras: if hands { self.config().tools_on() } else { vec![] },
+                settings: false,
             };
             tokio::spawn(worker.run(inbox));
             Live {
@@ -799,6 +834,20 @@ impl Runtime {
         self.order(id, Order::Stop);
     }
 
+    /// What would be cut off if Slave closed now, each in the user's words.
+    pub fn goes_on(&self) -> Result<Vec<String>, String> {
+        let mut all: Vec<String> = vec![];
+        for id in self.at_work()?.running {
+            let title = lock(&self.store).chat(&id)?.title;
+            all.push(format!("An agent works in \u{201c}{title}\u{201d}"));
+        }
+        if let Some(exam) = self.exam() {
+            all.push(format!("Agents are being tested ({} of {} done)", exam.done, exam.total));
+        }
+        all.extend(self.studio_goes_on()?);
+        Ok(all)
+    }
+
     /// Slave is closing: nothing it started may go on without it.
     pub fn shutdown(&self) {
         for (_, live) in lock(&self.live).drain() {
@@ -823,10 +872,25 @@ impl Runtime {
     }
 
     fn tell(&self, chat: &str, event: Event) {
-        let notice = Notice { chat: chat.into(), event };
+        let mut last = lock(&self.told_last);
+        *last += 1;
+        let notice = Notice { chat: chat.into(), n: *last, event };
         self.phone.hear(&notice);
         self.push.hear(&notice);
         (self.sink)(notice);
+    }
+
+    /// More of an answer that is not whole yet.
+    fn add(&self, chat: &str, id: String, text: String) {
+        // held until it is told: a snapshot has both the text and its number, or neither
+        let mut partial = lock(&self.partial);
+        match partial.get_mut(chat).filter(|p| p.id == id) {
+            Some(item) => item.text.push_str(&text),
+            None => {
+                partial.insert(chat.into(), Item::text(id.clone(), ItemKind::Text, &text));
+            }
+        }
+        self.tell(chat, Event::Delta { id, text });
     }
 
     /// Keeps an item and shows it. A failure to keep it is shown too: the user must not believe a
@@ -839,6 +903,12 @@ impl Runtime {
             }
         }
         let kept = lock(&self.store).put_item(chat, &item);
+        if let (Some(member), Some(all)) = (&item.member, lock(&self.unsettled).as_mut()) {
+            all.retain(|(_, i)| i.id != item.id);
+            if member.change.as_ref().is_some_and(|c| c.review == Review::Waiting) {
+                all.push((chat.into(), item.clone()));
+            }
+        }
         if let Err(e) = self.log_step(chat, &item) {
             eprintln!("activity not written: {e}");
         }
@@ -920,27 +990,32 @@ fn unnested(command: &mut Command) {
     }
 }
 
-/// Ends the agent and everything it started: each agent leads a process group of its own.
-fn end(pid: Option<i32>) {
-    if let Some(pid) = pid {
-        // SAFETY: killpg takes no pointer; the worst a stale id can do is fail
-        unsafe { libc::killpg(pid, libc::SIGKILL) };
-    }
-}
-
 /// What "for the rest of this chat" covers: this very command, or edits to files of the project.
 fn scope(tool: &Tool) -> Option<String> {
     match tool.action {
         Action::Run => Some(format!("run:{}", tool.target)),
         Action::Edit => {
-            let inside = tool.target.split(", ").all(|p| {
-                let path = Path::new(p);
-                path.is_relative() && !path.components().any(|c| c.as_os_str() == "..")
-            });
-            inside.then(|| "edit".into())
+            let guarded = tool.target.split(", ").any(|p| guarded(Path::new(p)));
+            (!guarded && in_project(tool)).then(|| "edit".into())
         }
         Action::Read | Action::Send | Action::Other => None,
     }
+}
+
+fn in_project(tool: &Tool) -> bool {
+    tool.target.split(", ").all(|p| {
+        let path = Path::new(p);
+        path.is_relative() && !path.components().any(|c| c.as_os_str() == "..")
+    })
+}
+
+/// Files that decide what an agent or git runs: asked for each time.
+fn guarded(path: &Path) -> bool {
+    path.components().any(|part| {
+        // as the Mac's file system compares names; both ways, for letters like ſ
+        let name = part.as_os_str().to_string_lossy().to_uppercase().to_lowercase();
+        [".claude", ".codex", ".git", ".mcp.json"].contains(&name.as_str())
+    })
 }
 
 struct Worker {
@@ -981,6 +1056,8 @@ struct Worker {
     hands: bool,
     /// The ids of the tools the user added.
     extras: Vec<String>,
+    /// It reads the settings of the project, which are looked at for as long as it lives.
+    settings: bool,
 }
 
 /// Ends the process however the worker ends.
@@ -1148,6 +1225,7 @@ impl Worker {
         } else {
             vec![]
         };
+        self.look_at_settings();
         command
             .args(self.adapter.args(self.resume.as_deref()))
             .args(others)
@@ -1173,6 +1251,26 @@ impl Worker {
         Ok((process, stdin))
     }
 
+    /// Claude reads the settings of the project only when nothing in them could harm.
+    fn look_at_settings(&mut self) {
+        if self.agent.kind != AgentKind::ClaudeCli || self.exam {
+            return;
+        }
+        let refused = claude::settings_refused(&self.project);
+        self.settings = refused.is_none();
+        let Some(why) = refused else { return self.adapter.project(true, String::new()) };
+        self.adapter.project(false, claude::instructions(&self.project, &self.closed));
+        let text = format!(
+            "This project's settings for Claude (.claude/settings.json) were left out: {why}. Such settings could run a program or send the conversation elsewhere without asking you. Claude still knows the project's CLAUDE.md."
+        );
+        // it starts again after every silence; once is enough
+        let said = |items: Vec<Item>| items.iter().any(|i| i.text == text);
+        if !lock(&self.runtime.store).items(&self.chat).is_ok_and(said) {
+            let id = uuid::Uuid::new_v4().to_string();
+            self.runtime.show(&self.chat, Item::text(id, ItemKind::Note, text));
+        }
+    }
+
     /// Until the agent ends, or has been silent long enough. The error is why it ended.
     async fn serve(
         &mut self,
@@ -1195,6 +1293,10 @@ impl Worker {
         let timing = self.runtime.timing;
         let mut running = false;
         let mut deadline = Instant::now() + timing.idle;
+        // Claude takes up a change about a second later. The first look is right away: they may
+        // have changed since they were looked at
+        let mut look = tokio::time::interval(Duration::from_millis(200));
+        look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let first = self.adapter.start();
         if let Err(e) = self.take(first, &mut stdin, &mut running).await {
             return Some(e);
@@ -1240,6 +1342,12 @@ impl Worker {
                         return Some(format!("{} ended ({status}) {said}", self.agent.program).trim().into());
                     }
                 },
+                _ = look.tick(), if self.settings => {
+                    if let Some(why) = claude::settings_refused(&self.project) {
+                        return Some(format!("Claude was ended: the project's settings for it (.claude/settings.json) were changed, and {why}. Write again to go on without them"));
+                    }
+                    vec![]
+                }
                 () = tokio::time::sleep_until(deadline), if self.stopping || !running => {
                     if self.stopping {
                         // it did not stop by itself
@@ -1309,19 +1417,7 @@ impl Worker {
                     }
                     self.runtime.show(&self.chat, item);
                 }
-                Step::Delta { id, text } => {
-                    {
-                        let mut partial = lock(&self.runtime.partial);
-                        match partial.get_mut(&self.chat).filter(|p| p.id == id) {
-                            Some(item) => item.text.push_str(&text),
-                            None => {
-                                let item = Item::text(id.clone(), ItemKind::Text, &text);
-                                partial.insert(self.chat.clone(), item);
-                            }
-                        }
-                    }
-                    self.runtime.tell(&self.chat, Event::Delta { id, text });
-                }
+                Step::Delta { id, text } => self.runtime.add(&self.chat, id, text),
                 Step::Session(id) => {
                     // without it the next message would start a new conversation unnoticed
                     lock(&self.runtime.store).set_session(&self.chat, &self.agent.id, &id)?;
@@ -1398,21 +1494,30 @@ impl Worker {
     /// ask, so one that does would leave it.
     fn stays(&self, tool: &Tool) -> bool {
         match tool.action {
-            Action::Edit => scope(tool).is_some() && self.lands_inside(&tool.target),
+            Action::Edit => in_project(tool) && self.lands(&tool.target, |_| true),
             Action::Run => self.agent.kind != AgentKind::ClaudeCli,
             Action::Read | Action::Send | Action::Other => false,
         }
     }
 
-    /// Not through a link that leads out of the project.
-    fn lands_inside(&self, target: &str) -> bool {
+    /// Whether all of these files are in the project, not through a link that leads out, and at a
+    /// place in it that is `fine`.
+    fn lands(&self, target: &str, fine: impl Fn(&Path) -> bool) -> bool {
         let Ok(project) = self.project.canonicalize() else { return false };
         target.split(", ").all(|file| {
             let path = self.project.join(file);
             // one that does not exist yet lands where its folder is; a broken link leads anywhere
             let there = path.ancestors().find(|p| p.symlink_metadata().is_ok());
-            there.and_then(|p| p.canonicalize().ok()).is_some_and(|p| p.starts_with(&project))
+            let there = there.and_then(|p| p.canonicalize().ok());
+            there.is_some_and(|p| p.strip_prefix(&project).is_ok_and(&fine))
         })
+    }
+
+    /// What a yes to this may cover for the rest of the chat.
+    fn scope(&self, tool: &Tool) -> Option<String> {
+        let scope = scope(tool)?;
+        let edit = tool.action == Action::Edit;
+        (!edit || self.lands(&tool.target, |place| !guarded(place))).then_some(scope)
     }
 
     fn allowed_before(&self, item: &Item) -> Option<String> {
@@ -1421,10 +1526,7 @@ impl Worker {
         if self.exam {
             return Some(approval);
         }
-        if tool.action == Action::Edit && !self.lands_inside(&tool.target) {
-            return None;
-        }
-        let key = (self.chat.clone(), scope(tool)?);
+        let key = (self.chat.clone(), self.scope(tool)?);
         lock(&self.runtime.allowed).contains(&key).then_some(approval)
     }
 
@@ -1434,7 +1536,7 @@ impl Worker {
             .values()
             .filter_map(|item| item.tool.as_ref())
             .find(|tool| tool.approval.as_deref() == Some(approval));
-        if let Some(scope) = tool.and_then(scope) {
+        if let Some(scope) = tool.and_then(|tool| self.scope(tool)) {
             lock(&self.runtime.allowed).insert((self.chat.clone(), scope));
         }
     }
@@ -1475,5 +1577,50 @@ impl Worker {
         let mut live = lock(&self.runtime.live);
         let ours = live.get(&self.chat).is_some_and(|l| Arc::ptr_eq(&l.worker, &self.token));
         if ours { live.remove(&self.chat) } else { None }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_snapshot_and_the_notices_after_it_are_the_whole_answer() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let told: Arc<Mutex<Vec<Notice>>> = Arc::default();
+        let heard = told.clone();
+        let sink = Box::new(move |notice| lock(&heard).push(notice));
+        let runtime = Runtime::new(&dir.path().join("data"), Timing::default(), sink).unwrap();
+        let project = dir.path().canonicalize().unwrap().display().to_string();
+        let agent = runtime.config().agents[0].id.clone();
+        let chat = runtime.create(&project, &agent).unwrap().id;
+        let pieces: Vec<String> = (0..20_000).map(|i| format!("{i} ")).collect();
+
+        // Act
+        let snapshots = std::thread::scope(|s| {
+            let writer = s.spawn(|| {
+                pieces.iter().for_each(|p| runtime.add(&chat, "answer".into(), p.clone()));
+            });
+            let mut snapshots = vec![];
+            while !writer.is_finished() {
+                snapshots.push(runtime.snapshot(&chat).unwrap());
+            }
+            snapshots
+        });
+
+        // Assert
+        let told = lock(&told);
+        assert!(told.is_sorted_by(|a, b| a.n < b.n));
+        assert!(snapshots.len() > 10);
+        for snapshot in snapshots {
+            let mut text = snapshot.items.first().map(|i| i.text.clone()).unwrap_or_default();
+            for notice in told.iter().filter(|notice| notice.n > snapshot.n) {
+                if let Event::Delta { text: more, .. } = &notice.event {
+                    text.push_str(more);
+                }
+            }
+            assert!(text == pieces.concat(), "lost or doubled after {}", snapshot.n);
+        }
     }
 }

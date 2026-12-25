@@ -36,6 +36,14 @@ pub struct Copy {
     kept: bool,
 }
 
+/// What came of the work in a copy.
+pub struct Finished {
+    pub change: Option<Change>,
+    /// Git repositories of their own in it, which no change can hold. They stay where they are,
+    /// until the change is settled.
+    pub left: Vec<PathBuf>,
+}
+
 fn git() -> Command {
     let mut git = Command::new("git");
     for (name, _) in std::env::vars_os() {
@@ -87,12 +95,21 @@ impl Repo {
         git
     }
 
-    /// The files as they are now, committed or not. What git ignores is left out.
-    fn tree(&self, files: &Path, home: &Path, paths: &[String]) -> Result<String, String> {
+    /// The files as they are now, committed or not. What git ignores is left out. What `paths`
+    /// leaves out is as in the tree `from`, or as the user's own index has it.
+    fn tree(
+        &self,
+        files: &Path,
+        home: &Path,
+        paths: &[String],
+        from: Option<&str>,
+    ) -> Result<String, String> {
         let index = home.join("index");
         let _ = std::fs::remove_file(&index);
         let own = self.git.join("index");
-        if own.exists() {
+        if let Some(tree) = from {
+            said(self.on(files, home).args(["read-tree", tree]).output())?;
+        } else if own.exists() {
             io(std::fs::copy(own, &index))?;
         }
         said(self.on(files, home).args(["add", "--all", "--"]).args(paths).output())?;
@@ -103,6 +120,33 @@ impl Repo {
         }
         Ok(said(self.on(files, home).arg("write-tree").output())?.trim().into())
     }
+}
+
+/// `git merge-tree` takes trees that are no commits since 2.45. `version`: what git says of itself.
+fn can_merge(version: &str) -> bool {
+    let number = version.split_whitespace().nth(2).unwrap_or_default();
+    let mut parts = number.split('.').map(|part| part.parse::<u32>().unwrap_or(0));
+    (parts.next(), parts.next()) >= (Some(2), Some(45))
+}
+
+/// The folders in a copy that are repositories of their own, from the top of the repository.
+fn nested(files: &Path, project: &Path) -> Vec<String> {
+    let mut walk = ignore::WalkBuilder::new(project);
+    walk.hidden(false).ignore(false).require_git(false);
+    // git does not look into them either
+    walk.filter_entry(|e| e.depth() < 2 || !is_repository(e.path().parent()));
+    let found = walk.build().flatten().filter(|e| e.depth() > 0 && is_repository(Some(e.path())));
+    let paths = found.filter_map(|e| Some(e.path().strip_prefix(files).ok()?.to_str()?.to_owned()));
+    paths.collect()
+}
+
+fn is_repository(folder: Option<&Path>) -> bool {
+    folder.is_some_and(|folder| {
+        // not every `.git` is one: git then takes the folder above
+        folder.join(".git").exists()
+            && said(git().arg("-C").arg(folder).args(["rev-parse", "--show-cdup"]).output())
+                .is_ok_and(|up| up.trim().is_empty())
+    })
 }
 
 /// Git's words for the project in its repository, without the closed folders.
@@ -136,6 +180,10 @@ fn clone(from: &Path, to: &Path) -> Result<(), String> {
 impl Copy {
     /// `closed` is not in the copy.
     pub fn make(copies: &Path, project: &Path, closed: &[PathBuf]) -> Result<Self, String> {
+        let version = said(git().arg("version").output())?;
+        if !can_merge(&version) {
+            return Err(format!("copies need git 2.45 or later, this is {}", version.trim()));
+        }
         let repo = Repo::of(project)?;
         let paths = paths(&repo, project, closed)?;
         let home = copies.join(uuid::Uuid::new_v4().to_string());
@@ -172,16 +220,33 @@ impl Copy {
             }
             above.push(part);
         }
-        copy.base = copy.repo.tree(&files, &copy.home, &copy.paths)?;
+        copy.base = copy.repo.tree(&files, &copy.home, &copy.paths, None)?;
         Ok(copy)
     }
 
     /// What was changed in it, if anything. The files go; the change stays until it is settled.
-    pub fn finish(mut self) -> Result<Option<Change>, String> {
+    /// When it fails, all of it stays, and the error says where.
+    pub fn finish(mut self) -> Result<Finished, String> {
+        let finished = self.change();
+        let left = finished.as_ref().is_ok_and(|f| !f.left.is_empty());
+        if finished.is_err() || left {
+            // on a full disk without the mark: then it is there until Slave starts again
+            let _ = std::fs::write(self.home.join(KEPT), "");
+            self.kept = true;
+        }
+        finished.map_err(|e| format!("{e}. Its files are kept in {}", self.project.display()))
+    }
+
+    fn change(&mut self) -> Result<Finished, String> {
         let files = self.home.join("files");
-        let result = self.repo.tree(&files, &self.home, &self.paths)?;
+        let left = nested(&files, &self.project);
+        let mut paths = self.paths.clone();
+        paths.extend(left.iter().map(|path| format!(":(top,exclude,literal){path}")));
+        let from = (!left.is_empty()).then_some(self.base.as_str());
+        let result = self.repo.tree(&files, &self.home, &paths, from)?;
+        let left: Vec<PathBuf> = left.iter().map(|path| files.join(path)).collect();
         if result == self.base {
-            return Ok(None);
+            return Ok(Finished { change: None, left });
         }
         let diff = |how: &[&str]| {
             let mut git = self.repo.on(&files, &self.home);
@@ -199,8 +264,10 @@ impl Copy {
         let id = self.home.file_name().unwrap_or_default().to_string_lossy().into_owned();
         io(std::fs::write(self.home.join(KEPT), ""))?;
         self.kept = true;
-        let _ = std::fs::remove_dir_all(files);
-        Ok(Some(Change {
+        if left.is_empty() {
+            let _ = std::fs::remove_dir_all(files);
+        }
+        let change = Change {
             id,
             files: names.split('\0').filter(|n| !n.is_empty()).map(Into::into).collect(),
             diff: shown,
@@ -208,7 +275,8 @@ impl Copy {
             result,
             review: Review::Waiting,
             clash: vec![],
-        }))
+        };
+        Ok(Finished { change: Some(change), left })
     }
 }
 
@@ -241,7 +309,7 @@ pub fn take(
     }
     let repo = Repo::of(project)?;
     let paths = paths(&repo, project, closed)?;
-    let now = repo.tree(&repo.root, &home, &paths)?;
+    let now = repo.tree(&repo.root, &home, &paths, None)?;
     let merged = repo
         .on(&repo.root, &home)
         .args(["merge-tree", "--write-tree", "--name-only", "--no-messages"])
@@ -277,4 +345,75 @@ pub fn forget(copies: &Path, id: &str) {
 pub fn left(copies: &Path) -> Vec<PathBuf> {
     let homes = std::fs::read_dir(copies).into_iter().flatten().flatten().map(|home| home.path());
     homes.filter(|home| !home.join(KEPT).exists()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(folder: &Path, args: &[&str]) {
+        let who = ["-c", "user.name=t", "-c", "user.email=t@t"];
+        said(git().arg("-C").arg(folder).args(who).args(args).output()).unwrap();
+    }
+
+    /// A repository with `sub/a` in it, and where its copies go.
+    fn repository() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let project = root.join("project");
+        std::fs::create_dir_all(project.join("sub")).unwrap();
+        std::fs::write(project.join("sub/a"), "a").unwrap();
+        run(&project, &["init", "-q"]);
+        run(&project, &["add", "-A"]);
+        run(&project, &["commit", "-qm", "one"]);
+        (dir, project, root.join("copies"))
+    }
+
+    #[test]
+    fn a_repository_in_a_copy_is_left_out_and_the_rest_of_the_work_is_not_lost() {
+        let (_dir, project, copies) = repository();
+        // not committed: what is left out must not go back to what git has
+        std::fs::write(project.join("sub/a"), "b").unwrap();
+        let copy = Copy::make(&copies, &project, &[]).unwrap();
+        let work = copy.project.clone();
+        std::fs::write(work.join("new"), "work").unwrap();
+        for inner in ["sub", "empty"] {
+            std::fs::create_dir_all(work.join(inner)).unwrap();
+            run(&work.join(inner), &["init", "-q"]);
+        }
+        run(&work.join("sub"), &["add", "-A"]);
+        run(&work.join("sub"), &["commit", "-qm", "inner"]);
+
+        let finished = copy.finish().unwrap();
+
+        assert_eq!(finished.change.unwrap().files, ["new"]);
+        let mut left = finished.left;
+        left.sort();
+        assert_eq!(left, [work.join("empty"), work.join("sub")]);
+        assert!(work.join("sub/.git").exists(), "it is still there to be looked at");
+    }
+
+    #[test]
+    fn a_copy_that_cannot_become_a_change_is_kept_and_said_where() {
+        let (_dir, project, copies) = repository();
+        let copy = Copy::make(&copies, &project, &[]).unwrap();
+        let work = copy.project.clone();
+        std::fs::write(work.join("new"), "work").unwrap();
+        // as when the disk is full: git cannot write
+        std::fs::remove_dir_all(copy.home.join("objects")).unwrap();
+        std::fs::write(copy.home.join("objects"), "").unwrap();
+
+        let error = copy.finish().err().unwrap();
+
+        assert!(error.contains(&work.display().to_string()), "{error}");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert_eq!(std::fs::read_to_string(work.join("new")).unwrap(), "work");
+        assert!(left(&copies).is_empty(), "the next start would clear it away");
+    }
+
+    #[test]
+    fn an_older_git_makes_no_copies() {
+        assert!(can_merge("git version 2.50.1 (Apple Git-155)") && can_merge("git version 3.0.0"));
+        assert!(!can_merge("git version 2.39.5 (Apple Git-154)") && !can_merge(""));
+    }
 }

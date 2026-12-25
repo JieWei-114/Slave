@@ -1,7 +1,7 @@
 //! One adapter per way of talking to an agent. An adapter does no I/O: it is given the lines the
 //! agent wrote and the user's actions, and answers with the steps to take. The runtime takes them.
 
-mod claude;
+pub mod claude;
 pub mod codex;
 mod local;
 
@@ -31,6 +31,8 @@ pub trait Adapter: Send {
     /// The user's answer. An approval that is no longer waiting gives no steps.
     fn decide(&mut self, approval: &str, allow: bool) -> Vec<Step>;
     fn interrupt(&mut self) -> Vec<Step>;
+    /// Whether it may read the settings of the project; if not, the project's instructions.
+    fn project(&mut self, _settings: bool, _instructions: String) {}
     /// Where its model answers, and what it has to show there.
     fn reach(&mut self, _port: u16, _pass: &str, _model: &str) {}
     /// What came of a `Step::Conduit`.

@@ -3,12 +3,17 @@
 mod dictation;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use serde_json::Value;
 use slave_core::api;
 use slave_core::runtime::{Event, Notice, Runtime, Timing};
+use tauri::menu::{Menu, MenuItem};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
-use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_dialog::{
+    DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
+};
 use tauri_plugin_notification::NotificationExt;
 
 #[tauri::command]
@@ -40,6 +45,56 @@ async fn pick_folder(app: AppHandle) -> Option<String> {
     picked.await.ok().flatten().map(|folder| folder.to_string())
 }
 
+/// How long a model in training has to put down a checkpoint when Slave closes.
+const LAST: Duration = Duration::from_secs(10);
+const CLOSE: &str = "Close anyway";
+
+/// The usual one, but its Quit closes the window: the system's own ends Slave without a question.
+fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let menu = Menu::default(app)?;
+    if let Some(first) = menu.items()?.first().and_then(|m| m.as_submenu()) {
+        first.remove_at(first.items()?.len().saturating_sub(1))?;
+        first.append(&MenuItem::with_id(app, "quit", "Quit Slave", true, Some("Cmd+Q"))?)?;
+    }
+    Ok(menu)
+}
+
+/// Whether Slave may close at once. If something is still at work, the user is asked.
+fn may_close(app: &AppHandle) -> bool {
+    static ASKING: AtomicBool = AtomicBool::new(false);
+    let at_work = app.state::<Arc<Runtime>>().goes_on();
+    let at_work =
+        at_work.unwrap_or_else(|e| vec![format!("It cannot be told what is at work: {e}")]);
+    if at_work.is_empty() {
+        return true;
+    }
+    if ASKING.swap(true, Ordering::Relaxed) {
+        return false;
+    }
+    let mut ask = app
+        .dialog()
+        .message(format!("{}.\n\nClosing Slave ends this.", at_work.join(".\n")))
+        .title("Something is still at work")
+        .kind(MessageDialogKind::Warning)
+        // the first is what the Enter key takes
+        .buttons(MessageDialogButtons::OkCancelCustom("Keep open".into(), CLOSE.into()));
+    if let Some(window) = app.get_webview_window("main") {
+        ask = ask.parent(&window);
+    }
+    let app = app.clone();
+    ask.show_with_result(move |answer| {
+        ASKING.store(false, Ordering::Relaxed);
+        if answer == MessageDialogResult::Custom(CLOSE.into()) {
+            // a model in training takes a moment to stop
+            for window in app.webview_windows().values() {
+                let _ = window.hide();
+            }
+            app.exit(0);
+        }
+    });
+    false
+}
+
 /// There is no window yet to say it in.
 fn say(error: &str) {
     const ALERT: &str =
@@ -57,6 +112,12 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .menu(menu)
+        .on_menu_event(|app, event| {
+            if event.id() == "quit" && may_close(app) {
+                app.exit(0);
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             call,
             pick_folder,
@@ -93,11 +154,22 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("Slave could not start");
     app.run(|app, event| match event {
+        RunEvent::WindowEvent { label, event: WindowEvent::CloseRequested { api, .. }, .. }
+            if label == "main" =>
+        {
+            if !may_close(app) {
+                api.prevent_close();
+            }
+        }
         // the small window for dictation would keep Slave running unseen
         RunEvent::WindowEvent { label, event: WindowEvent::Destroyed, .. } if label == "main" => {
             app.exit(0);
         }
-        RunEvent::Exit => app.state::<Arc<Runtime>>().shutdown(),
+        RunEvent::Exit => {
+            let runtime = app.state::<Arc<Runtime>>();
+            runtime.end_training(LAST);
+            runtime.shutdown();
+        }
         _ => {}
     });
 }

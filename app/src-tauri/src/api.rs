@@ -11,9 +11,9 @@ use crate::config::{AgentKind, Config};
 use crate::connections::Connection;
 use crate::exercises::Exercise;
 use crate::rules::Rule;
-use crate::runtime::Runtime;
 use crate::runtime::desk::Access;
 use crate::runtime::teach::{self, Lesson};
+use crate::runtime::{Runtime, Snapshot};
 use crate::schedule::Plan;
 use crate::teams::Team as SavedTeam;
 use crate::types::ToolStatus;
@@ -261,7 +261,7 @@ pub async fn call(runtime: &Arc<Runtime>, name: &str, args: Value) -> Result<Val
             Ok(json!(runtime.create(&project, &agent)?))
         }
         "open" => {
-            let (chat, items, running) = runtime.open(&read::<Id>(args)?.id)?;
+            let Snapshot { n, chat, items, running } = runtime.snapshot(&read::<Id>(args)?.id)?;
             let (access, _) = runtime.access(&chat.project)?;
             // the steps of a helper that is done are asked for when the user opens it
             let mut members = serde_json::Map::new();
@@ -269,12 +269,13 @@ pub async fn call(runtime: &Arc<Runtime>, name: &str, args: Value) -> Result<Val
             let asked = asked.filter(|m| m.elsewhere && m.status == ToolStatus::Running);
             let asked: Vec<String> = asked.map(|m| m.chat.clone()).collect();
             for id in runtime.members(&chat.id)?.into_iter().chain(asked) {
-                let (_, items, running) = runtime.open(&id)?;
+                // taken after the chat's own: each says itself which notices it holds
+                let Snapshot { n, items, running, .. } = runtime.snapshot(&id)?;
                 if running {
-                    members.insert(id, json!({ "items": items, "running": running }));
+                    members.insert(id, json!({ "n": n, "items": items, "running": running }));
                 }
             }
-            Ok(json!({ "chat": chat, "items": items, "running": running, "access": access,
+            Ok(json!({ "n": n, "chat": chat, "items": items, "running": running, "access": access,
                 "members": members }))
         }
         // pressed by the user; a page of the web only, never a file or another program

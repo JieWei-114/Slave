@@ -1092,7 +1092,8 @@ def set_up(model, rules: list, new: list):
         if what == "freeze":
             continue
         if what == "train":
-            if isinstance(module, (nn.QuantizedLinear, nn.QuantizedEmbedding)):
+            # the experts' own quantized layers too, as in `size_of`
+            if isinstance(module, (nn.QuantizedLinear, nn.QuantizedEmbedding)) or hasattr(module, "bits"):
                 raise Problem(f"{path} is quantized: train it with LoRA, or take the unquantized model")
             # small steps would be lost in half precision
             module.update(tree_map(lambda v: v.astype(mx.float32), module.parameters()))
@@ -1776,6 +1777,14 @@ def read_questions(file):
     return found
 
 
+def once(questions):
+    """Each question one time, whatever its letter case and spaces: held back and learned from must not be the same."""
+    first = {}
+    for q in questions:
+        first.setdefault(" ".join(str(q["question"]).split()).lower(), q)
+    return list(first.values())
+
+
 def opening(tokenizer, one, prompt, with_facts):
     asked = one["question"]
     if with_facts:
@@ -1839,7 +1848,7 @@ def sort_known(job):
     """What the model knows already is trained as it is; what it does not, as saying so (R-Tuning,
     arXiv 2311.09677)."""
     model, tokenizer, *_ = load(job["model"])
-    questions = [q for q in read_questions(job["questions"]) if not says_itself(q)]
+    questions = once(q for q in read_questions(job["questions"]) if not says_itself(q))
     if not questions:
         raise Problem("every question holds its own answer, so none can be marked")
     prompts = [opening(tokenizer, q, job.get("prompt"), False) for q in questions]
@@ -1898,6 +1907,7 @@ def write_examples(job):
         if line.strip():
             one = json.loads(line)
             asked.append(one if one.get("question") else {"question": one["prompt"]})
+    asked = once(asked)
     prompts = [opening(tokenizer, q, job.get("prompt"), False) for q in asked]
     told = answers(
         model, tokenizer, prompts, int(job.get("most", 256)), heat=float(job.get("heat", 0.0)), seed=int(job.get("seed", 0)),
