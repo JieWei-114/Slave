@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 use slave_core::api;
+use slave_core::runtime::push::News;
 use slave_core::runtime::{Event, Notice, Runtime, Timing};
 use tauri::menu::{Menu, MenuItem};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
@@ -95,6 +96,18 @@ fn may_close(app: &AppHandle) -> bool {
     false
 }
 
+/// That a chat waits, unless Slave is in front: there it is seen.
+fn tell_unseen(app: &AppHandle, news: &News) {
+    let front = app.get_webview_window("main").is_some_and(|w| w.is_focused().unwrap_or(false));
+    if front {
+        return;
+    }
+    let told = app.notification().builder().title(&news.title).body(&news.body).show();
+    if let Err(e) = told {
+        eprintln!("not told: {e}");
+    }
+}
+
 /// There is no window yet to say it in.
 fn say(error: &str) {
     const ALERT: &str =
@@ -134,6 +147,12 @@ fn main() {
                     if let Err(e) = told {
                         eprintln!("not told: {e}");
                     }
+                }
+                if let Event::Waits { news } = &notice.event {
+                    let (handle, news) = (handle.clone(), news.clone());
+                    // apart: it waits for the window's own thread, which may wait for this one
+                    tauri::async_runtime::spawn_blocking(move || tell_unseen(&handle, &news));
+                    return;
                 }
                 let _ = handle.emit("notice", notice);
             });

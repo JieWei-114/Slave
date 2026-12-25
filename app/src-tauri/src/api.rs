@@ -233,6 +233,12 @@ struct Settle {
     take: bool,
 }
 
+#[derive(Deserialize)]
+struct Undo {
+    id: String,
+    item: String,
+}
+
 fn read<T: DeserializeOwned>(args: Value) -> Result<T, String> {
     serde_json::from_value(args).map_err(|e| e.to_string())
 }
@@ -490,6 +496,10 @@ pub async fn call(runtime: &Arc<Runtime>, name: &str, args: Value) -> Result<Val
         "settle" => {
             let Settle { id, item, take } = read(args)?;
             Ok(json!(runtime.settle(&id, &item, take, "You").await?))
+        }
+        "undo" => {
+            let Undo { id, item } = read(args)?;
+            Ok(json!(runtime.undo(&id, &item, "You").await?))
         }
         "stop" => {
             runtime.stop(&read::<Id>(args)?.id);

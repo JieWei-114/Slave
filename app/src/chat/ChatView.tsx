@@ -36,6 +36,8 @@ interface Props {
   onSaved: (team: Team) => void;
   /** The steps of a helper that is done are wanted. */
   onSettle: (item: string, take: boolean) => Promise<unknown>;
+  /** Takes a change out of the folder again. */
+  onUndo: (item: string) => Promise<unknown>;
   onMember: (chat: string) => void;
   onVisit: (chat: string) => void;
   /** All chats of the user. */
@@ -261,6 +263,7 @@ export function ChatView(props: Props) {
         onOpen={onMember}
         onVisit={props.onVisit}
         onSettle={(take) => onSettle(item.id, take)}
+        onUndo={() => props.onUndo(item.id)}
         onDecide={onDecide}
       />
     ) : item.tool ? (

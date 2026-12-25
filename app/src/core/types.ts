@@ -35,6 +35,10 @@ export interface Change {
   review: 'waiting' | 'taken' | 'left';
   /** Files that were changed in the same places since: it could not be brought in. */
   clash?: string[];
+  /** While it can be taken out of the folder again. */
+  undo?: object;
+  /** It was in the folder, and was taken out again. */
+  undone?: boolean;
 }
 
 export interface Item {
@@ -476,7 +480,7 @@ export type Notice = { chat: string; n?: number } & (
   | { type: 'plans' }
   | { type: 'watched' }
   | { type: 'studio' }
-  | { type: 'news'; news: { title: string; body: string; chat: string } }
+  | { type: 'news' | 'waits'; news: { title: string; body: string; chat: string } }
 );
 
 /** Who was asked in a search of the web, and how it went. */

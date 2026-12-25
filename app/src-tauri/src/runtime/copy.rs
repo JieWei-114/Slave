@@ -10,12 +10,15 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use crate::types::{Change, Review};
+use crate::types::{Change, Review, Trees};
 
 /// The most of a change that is shown.
 const MAX_DIFF: usize = 1 << 20;
 /// There once a copy has become a change that waits for the user.
 const KEPT: &str = "kept";
+/// In the folder of a change since it was taken: what git needs to undo it is kept so long.
+const TAKEN: &str = "taken";
+pub const UNDO_DAYS: u64 = 14;
 
 /// The repository a folder is in, as git sees it.
 struct Repo {
@@ -275,6 +278,8 @@ impl Copy {
             result,
             review: Review::Waiting,
             clash: vec![],
+            undo: None,
+            undone: false,
         };
         Ok(Finished { change: Some(change), left })
     }
@@ -291,7 +296,8 @@ impl Drop for Copy {
 }
 
 pub enum Taken {
-    Yes,
+    /// With what it takes to undo it; none if all of it was there already.
+    Yes(Option<Trees>),
     /// Nothing was written: these files were changed in the same places since.
     Clash(Vec<String>),
 }
@@ -329,12 +335,15 @@ pub fn take(
     diff.args(["diff", "--binary", "--full-index", "--no-color", "--no-ext-diff"]);
     diff.args(["--no-textconv", "--no-renames", &now, merged.trim()]);
     said(diff.stdout(file).stderr(Stdio::piped()).spawn().and_then(|c| c.wait_with_output()))?;
-    if io(std::fs::metadata(&patch))?.len() > 0 {
-        // looks at every part first, and writes nothing if one does not fit
-        let mut apply = repo.on(&repo.root, &home);
-        said(apply.args(["apply", "--whitespace=nowarn"]).arg(&patch).output())?;
+    if io(std::fs::metadata(&patch))?.len() == 0 {
+        return Ok(Taken::Yes(None));
     }
-    Ok(Taken::Yes)
+    // looks at every part first, and writes nothing if one does not fit
+    let mut apply = repo.on(&repo.root, &home);
+    said(apply.args(["apply", "--whitespace=nowarn"]).arg(&patch).output())?;
+    // it is in the folder: without the mark it can be undone until Slave starts again
+    let _ = std::fs::write(home.join(TAKEN), "");
+    Ok(Taken::Yes(Some(Trees { before: now, after: merged.trim().into() })))
 }
 
 pub fn forget(copies: &Path, id: &str) {
@@ -344,7 +353,11 @@ pub fn forget(copies: &Path, id: &str) {
 /// What a Slave that was closed in the middle of the work left behind.
 pub fn left(copies: &Path) -> Vec<PathBuf> {
     let homes = std::fs::read_dir(copies).into_iter().flatten().flatten().map(|home| home.path());
-    homes.filter(|home| !home.join(KEPT).exists()).collect()
+    let old = |home: &Path| {
+        let taken = std::fs::metadata(home.join(TAKEN)).and_then(|m| m.modified());
+        taken.is_ok_and(|at| at.elapsed().is_ok_and(|a| a.as_secs() > UNDO_DAYS * 24 * 3600))
+    };
+    homes.filter(|home| !home.join(KEPT).exists() || old(home)).collect()
 }
 
 #[cfg(test)]
@@ -415,5 +428,26 @@ mod tests {
     fn an_older_git_makes_no_copies() {
         assert!(can_merge("git version 2.50.1 (Apple Git-155)") && can_merge("git version 3.0.0"));
         assert!(!can_merge("git version 2.39.5 (Apple Git-154)") && !can_merge(""));
+    }
+
+    #[test]
+    fn what_it_takes_to_undo_is_cleared_after_its_days_and_a_waiting_change_never() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = std::time::SystemTime::now()
+            - std::time::Duration::from_secs((UNDO_DAYS + 1) * 24 * 3600);
+        for (name, marks) in
+            [("waits", &[KEPT][..]), ("taken", &[KEPT, TAKEN]), ("over", &[KEPT, TAKEN])]
+        {
+            let home = dir.path().join(name);
+            std::fs::create_dir(&home).unwrap();
+            for mark in marks {
+                let file = std::fs::File::create(home.join(mark)).unwrap();
+                if name != "taken" {
+                    file.set_modified(old).unwrap();
+                }
+            }
+        }
+
+        assert_eq!(left(dir.path()), [dir.path().join("over")]);
     }
 }

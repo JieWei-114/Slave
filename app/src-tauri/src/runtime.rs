@@ -107,6 +107,10 @@ pub enum Event {
     News {
         news: push::News,
     },
+    /// A chat waits for the user, who may be looking at something else.
+    Waits {
+        news: push::News,
+    },
 }
 
 type Sink = Box<dyn Fn(Notice) + Send + Sync>;
@@ -912,7 +916,11 @@ impl Runtime {
         if let Err(e) = self.log_step(chat, &item) {
             eprintln!("activity not written: {e}");
         }
+        let waits = self.waits(chat, &item);
         self.tell(chat, Event::Item { item });
+        if let Some(news) = waits {
+            self.tell("", Event::Waits { news });
+        }
         if let Err(e) = kept {
             let text = format!("This could not be saved: {e}");
             let item = Item::text(uuid::Uuid::new_v4().to_string(), ItemKind::Error, text);
@@ -1622,5 +1630,41 @@ mod tests {
             }
             assert!(text == pieces.concat(), "lost or doubled after {}", snapshot.n);
         }
+    }
+
+    #[test]
+    fn the_user_is_told_once_that_a_chat_waits_and_again_when_it_waits_anew() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let told: Arc<Mutex<Vec<push::News>>> = Arc::default();
+        let heard = told.clone();
+        let sink = Box::new(move |notice: Notice| {
+            if let Event::Waits { news } = notice.event {
+                lock(&heard).push(news);
+            }
+        });
+        let runtime = Runtime::new(&dir.path().join("data"), Timing::default(), sink).unwrap();
+        let project = dir.path().canonicalize().unwrap().display().to_string();
+        let agent = runtime.config().agents[0].clone();
+        let chat = runtime.create(&project, &agent.id).unwrap().id;
+        runtime.rename(&chat, "Login").unwrap();
+        let tool = |id: &str, approval: Option<&str>| {
+            let mut item = Item::text(id, ItemKind::Tool, "");
+            item.tool = serde_json::from_value(serde_json::json!({
+                "action": "run", "target": "make", "status": "waiting", "approval": approval,
+            }))
+            .unwrap();
+            item
+        };
+
+        // Act: the same question shown twice, answered, and another one
+        for (id, approval) in [("1", Some("a")), ("1", Some("a")), ("1", None), ("2", Some("b"))] {
+            runtime.show(&chat, tool(id, approval));
+        }
+
+        // Assert
+        let body = format!("{} waits for your yes", agent.name);
+        let news = push::News { title: "Login".into(), body, chat };
+        assert_eq!(*lock(&told), [news.clone(), news]);
     }
 }
