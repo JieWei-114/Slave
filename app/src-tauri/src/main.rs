@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod dictation;
+mod leave;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -168,6 +169,9 @@ fn main() {
                 eprintln!("speaking in any app: {e}");
             }
             app.manage(runtime);
+            if let Err(e) = leave::ask_first(app.handle()) {
+                eprintln!("a quit from the Dock will not ask: {e}");
+            }
             Ok(())
         })
         .build(tauri::generate_context!())

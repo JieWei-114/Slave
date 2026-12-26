@@ -53,7 +53,7 @@ tauri-plugin-notification = { version = "2", optional = true }
 core-graphics = { version = "0.25", optional = true }
 core-foundation = { version = "0.10", optional = true }
 objc2 = { version = "0.6", optional = true }
-objc2-app-kit = { version = "0.3", optional = true, features = ["NSPasteboard", "NSPasteboardItem"] }
+objc2-app-kit = { version = "0.3", optional = true, features = ["NSApplication", "NSPasteboard", "NSPasteboardItem", "NSResponder"] }
 objc2-foundation = { version = "0.3", optional = true }
 
 [build-dependencies]
